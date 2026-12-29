@@ -1,0 +1,10 @@
+enum State { Idle, Run }
+module Names(clk: in clock, y: out bool) {
+    let x = undefined_signal;
+    let s = State::Stop;
+    let loop_a: bool = loop_b;
+    let loop_b: bool = loop_a;
+}
+module NoClock(y: out reg bool) {
+    seq { y <- true; }
+}

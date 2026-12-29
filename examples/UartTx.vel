@@ -1,0 +1,56 @@
+enum UartTxState { Idle, Start, Data, Stop }
+
+module UartTx(
+    clk: in clock,
+    rst: in reset,
+    clks_per_bit: in u16,
+    tx_data: in u8,
+    tx_write: in bool,
+    tx_busy: out bool,
+    tx_pin: out reg bool = true
+) {
+    reg state: UartTxState = UartTxState::Idle;
+    reg clk_count: u16 = 0;
+    reg bit_index: u3 = 0;
+    reg tx_data_reg: u8 = 0;
+
+    let bit_done = clk_count == clks_per_bit - 1;
+
+    tx_busy = state != UartTxState::Idle;
+
+    seq {
+        if bit_done || state == UartTxState::Idle {
+            clk_count <- 0;
+        } else {
+            clk_count <- clk_count + 1;
+        }
+
+        match state {
+            UartTxState::Idle => {
+                tx_pin <- true;
+                bit_index <- 0;
+
+                if tx_write {
+                    tx_data_reg <- tx_data;
+                    state <- UartTxState::Start;
+                }
+            },
+            UartTxState::Start => {
+                tx_pin <- false;
+                if bit_done { state <- UartTxState::Data; }
+            },
+            UartTxState::Data => {
+                tx_pin <- tx_data_reg[bit_index];
+
+                if bit_done {
+                    bit_index <- bit_index + 1;
+                    if bit_index == 7 { state <- UartTxState::Stop; }
+                }
+            },
+            UartTxState::Stop => {
+                tx_pin <- true;
+                if bit_done { state <- UartTxState::Idle; }
+            }
+        }
+    }
+}

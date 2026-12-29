@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-#[include "std/str", "src/Source.zir" : *]
+use src::Source::{SourceSpan, Sources};
 
-enum TokenType: u8 {
+pub enum TokenType: u8 {
     Unknown, EndOfFile,
 
     Identifier, Integer, String,
@@ -33,10 +33,8 @@ enum TokenType: u8 {
     LeftParen, RightParen, LeftBrace, RightBrace, LeftBracket, RightBracket,
     Dot, DotDot, Comma, Colon, DoubleColon, Semicolon, Arrow, FatArrow,
 
-    PreprocessorStart
-}
+    PreprocessorStart;
 
-extend TokenType {
     pub fn Describe(this) -> String {
         match this {
             TokenType::Unknown => "unknown token",
@@ -104,7 +102,7 @@ extend TokenType {
     }
 }
 
-fn StringToKeyword(string: &String) -> TokenType {
+pub fn StringToKeyword(string: &String) -> TokenType {
     if string == "module" { TokenType::Module }
     else if string == "extern" { TokenType::Extern }
     else if string == "enum" { TokenType::Enum }
@@ -128,14 +126,17 @@ fn StringToKeyword(string: &String) -> TokenType {
     else { TokenType::Identifier }
 }
 
-class Token {
+pub class Token {
     pub _type: TokenType,
     pub span: SourceSpan;
 
+    Token(&mut this, _type: TokenType, span: SourceSpan) {
+        (this._type, this.span) = (_type, span);
+    }
+
     pub fn Text(&this) -> String {
-        let file = Sources()->File(this.span.file);
-        if file == null { return String(); }
-        String(file->text, this.span.start as usize, (this.span.end - this.span.start) as usize)
+        let Some(file) = Sources().File(this.span.file) else { return String(); };
+        file.text.SubString(this.span.start as usize, (this.span.end - this.span.start) as usize)
     }
 
     pub fn Describe(&this) -> String {

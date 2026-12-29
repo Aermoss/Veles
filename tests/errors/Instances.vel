@@ -1,0 +1,5 @@
+module Child(clk: in clock, a: in u8, b: in bool, y: out u8) { y = a; }
+module Parent(clk: in clock, out_y: out u8) {
+    let c = Child { a: 300, y: 1, nope: 2 };
+    out_y = c.a;
+}

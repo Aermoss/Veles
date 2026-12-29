@@ -1,0 +1,14 @@
+extern module Cell<WIDTH>(a: in u8, bus: inout u8, y: out u8);
+
+module Bad<DEPTH>(clk: in clock, y: out u8) {
+    y = 0;
+}
+
+module User(clk: in clock, bus: inout u8, other: inout u4, data: in u8, y: out u8, z: out u8) {
+    let one = Cell<WIDTH: 8, HEIGHT: 2> { a: data, bus };
+    let two = Cell<WIDTH: data> { a: data, bus: data };
+    let three = Cell { a: data, bus: other };
+    let four = Cell { a: data };
+    y = one.y ^ one.bus;
+    z = bus;
+}

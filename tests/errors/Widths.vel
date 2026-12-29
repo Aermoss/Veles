@@ -1,0 +1,7 @@
+module Widths(a: in u8, b: in u16, s: in i8, y: out u8, z: out u16, w: out bool) {
+    y = a + b;
+    z = a;
+    w = a;
+    let t = s + a;
+    let big: u4 = 20;
+}

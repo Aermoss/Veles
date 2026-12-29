@@ -14,25 +14,30 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file", "tool/System.zir", "tool/Config.zir" : *]
+use std::env::ExecutablePath;
+use std::file::*;
+use std::io::WriteLine;
+use tool::Config::Config;
+use tool::System::*;
 
-class Board {
-    pub name: String,
-    pub device: String,
-    pub part: String,
-    pub family: String,
-    pub synthesis: String,
-    pub loader: String,
-    pub cable: String,
-    pub flash_operation: String,
-    pub image_operation: String,
-    pub frequency: String,
-    pub clock_pin: String,
-    pub clock_mhz: String,
-    pub led_pins: Vector<String>,
-    pub led_type: String;
-
-    Board(&mut this) {}
+pub class Board {
+    pub name = String(),
+    pub device = String(),
+    pub part = String(),
+    pub family = String(),
+    pub synthesis = String(),
+    pub loader = String(),
+    pub cable = String(),
+    pub flash_operation = String(),
+    pub image_operation = String(),
+    pub frequency = String(),
+    pub port = String(),
+    pub baud = String(),
+    pub screen = String(),
+    pub clock_pin = String(),
+    pub clock_mhz = String(),
+    pub led_pins = Vector<String>(),
+    pub led_type = String()
 }
 
 fn KnownBoards() -> Vector<Board> {
@@ -47,27 +52,28 @@ fn KnownBoards() -> Vector<Board> {
     nano20k.cable = "1".ToString();
     nano20k.flash_operation = "36".ToString();
     nano20k.image_operation = "39".ToString();
+    nano20k.baud = "115200".ToString();
     nano20k.clock_pin = "4".ToString();
     nano20k.clock_mhz = "27".ToString();
     nano20k.led_type = "LVCMOS33".ToString();
 
     for pin in "15 16 17 18 19 20".ToString().Split(' ') {
-        nano20k.led_pins.PushBack(pin);
+        nano20k.led_pins.PushBack(pin.Copy());
     }
 
     boards.PushBack(nano20k);
     boards
 }
 
-fn FindBoard(name: &String) -> Option<Board> {
+pub fn FindBoard(name: &String) -> Option<Board> {
     for board in KnownBoards() {
-        if board.name == name { return Option<Board>::Some(board); }
+        if board.name == name { return Some(board.Copy()); }
     }
 
-    Option<Board>::None
+    None
 }
 
-fn BoardNames() -> String {
+pub fn BoardNames() -> String {
     let mut names = String();
 
     for board in KnownBoards() {
@@ -93,20 +99,20 @@ fn FirstFile(candidates: &Vector<String>) -> String {
 fn GowinShell(location: &String) -> String {
     if location.Empty() { return String(); }
     let mut candidates = Vector<String>();
-    candidates.PushBack(String(location));
+    candidates.PushBack(location.Copy());
     candidates.PushBack(Join(location, "IDE/bin/gw_sh.exe".ToString()));
     candidates.PushBack(Join(location, "bin/gw_sh.exe".ToString()));
-    let found = FirstFile(candidates);
+    let found = FirstFile(&candidates);
     if found.EndsWith(".exe") { found } else { String() }
 }
 
 fn InstalledGowin() -> String {
     let mut found = String();
 
-    if let Result<Vector<FolderEntry>, IOError>::Ok(entries) = ListFolder("C:/Gowin".ToString()) {
+    if let Ok(entries) = ListFolder("C:/Gowin".ToString()) {
         for entry in entries {
             if entry.kind != EntryKind::Folder || entry.name.StartsWith('.') { continue; }
-            let shell = GowinShell(Join("C:/Gowin".ToString(), entry.name));
+            let shell = GowinShell(Join("C:/Gowin".ToString(), &entry.name));
             if !shell.Empty() { found = shell; }
         }
     }
@@ -126,10 +132,10 @@ fn DownloadedSurfer(home: &String) -> String {
     let downloads = Join(home, "Downloads".ToString());
     let mut found = String();
 
-    if let Result<Vector<FolderEntry>, IOError>::Ok(entries) = ListFolder(downloads) {
+    if let Ok(entries) = ListFolder(&downloads) {
         for entry in entries {
             if entry.kind == EntryKind::Folder && entry.name.ToLower().StartsWith("surfer") {
-                let candidate = Existing(Join(Join(downloads, entry.name), "surfer.exe".ToString()));
+                let candidate = Existing(Join(Join(&downloads, &entry.name), "surfer.exe".ToString()));
                 if !candidate.Empty() { found = candidate; }
             }
         }
@@ -142,38 +148,36 @@ fn SuiteRoot(location: &String) -> String {
     if !location.Empty() && FileExists(Join(location, "bin/yosys.exe".ToString())) { Slashes(location) } else { String() }
 }
 
-class Tools {
-    pub velesc: String,
-    pub gowin: String,
-    pub programmer: String,
-    pub suite: String,
-    pub yosys: String,
-    pub nextpnr: String,
-    pub pack: String,
-    pub iverilog: String,
-    pub vvp: String,
-    pub gtkwave: String,
-    pub surfer: String,
-    pub loader: String,
-    pub verilator: String,
-    pub msys: String,
-    plain_path: String,
-    suite_path: String,
-    verilator_path: String;
-
-    Tools(&mut this) {}
+pub class Tools {
+    pub velesc = String(),
+    pub gowin = String(),
+    pub programmer = String(),
+    pub suite = String(),
+    pub yosys = String(),
+    pub nextpnr = String(),
+    pub pack = String(),
+    pub iverilog = String(),
+    pub vvp = String(),
+    pub gtkwave = String(),
+    pub surfer = String(),
+    pub loader = String(),
+    pub verilator = String(),
+    pub msys = String(),
+    plain_path = String(),
+    suite_path = String(),
+    verilator_path = String();
 
     pub fn UseSuite(&this, enabled: bool) {
-        if !this.suite.Empty() { SetEnvironment("PATH", if enabled { this.suite_path } else { this.plain_path }); }
+        if !this.suite.Empty() { SetEnvironment("PATH", if enabled { this.suite_path.Copy() } else { this.plain_path.Copy() }); }
     }
 
     pub fn UseVerilator(&this, enabled: bool) {
         if !this.HasVerilator() { return; }
-        SetEnvironment("PATH", if enabled { this.verilator_path } else { this.plain_path });
+        SetEnvironment("PATH", if enabled { this.verilator_path.Copy() } else { this.plain_path.Copy() });
 
         if enabled {
             SetEnvironment("MAKE", "mingw32-make".ToString());
-            SetEnvironment("VERILATOR_ROOT", Join(this.suite, "share/verilator".ToString()));
+            SetEnvironment("VERILATOR_ROOT", Join(&this.suite, "share/verilator".ToString()));
         }
     }
 
@@ -185,65 +189,65 @@ class Tools {
         let tools = "tools".ToString();
         let mut compilers = Vector<String>();
 
-        if let Result<String, IOError>::Ok(executable) = ExecutablePath() {
-            compilers.PushBack(Join(Parent(Slashes(executable)), "velesc.exe".ToString()));
+        if let Ok(executable) = ExecutablePath() {
+            compilers.PushBack(Join(Parent(Slashes(executable.Text())), "velesc.exe".ToString()));
         }
 
         compilers.PushBack(FindInPath("velesc.exe"));
-        this.velesc = FirstFile(compilers);
+        this.velesc = FirstFile(&compilers);
 
-        this.gowin = GowinShell(config.Get(tools, "gowin"));
+        this.gowin = GowinShell(config.Get(&tools, "gowin"));
         if this.gowin.Empty() { this.gowin = GowinShell(Environment("GOWIN_HOME")); }
         if this.gowin.Empty() { this.gowin = FindInPath("gw_sh.exe"); }
         if this.gowin.Empty() { this.gowin = InstalledGowin(); }
-        this.programmer = Existing(config.Get(tools, "programmer"));
+        this.programmer = Existing(config.Get(&tools, "programmer"));
 
         if this.programmer.Empty() && !this.gowin.Empty() {
-            this.programmer = Existing(Join(Parent(Parent(Parent(this.gowin))), "Programmer/bin/programmer_cli.exe".ToString()));
+            this.programmer = Existing(Join(Parent(Parent(Parent(&this.gowin))), "Programmer/bin/programmer_cli.exe".ToString()));
         }
 
         let home = Environment("USERPROFILE");
         this.plain_path = Environment("PATH");
-        this.suite = SuiteRoot(config.Get(tools, "oss"));
+        this.suite = SuiteRoot(config.Get(&tools, "oss"));
         if this.suite.Empty() { this.suite = SuiteRoot(Environment("OSS_CAD_SUITE")); }
 
         if this.suite.Empty() {
             let yosys = FindInPath("yosys.exe");
-            if !yosys.Empty() { this.suite = SuiteRoot(Parent(Parent(yosys))); }
+            if !yosys.Empty() { this.suite = SuiteRoot(Parent(Parent(&yosys))); }
         }
 
-        if this.suite.Empty() { this.suite = SuiteRoot(Join(home, "oss-cad-suite".ToString())); }
-        if this.suite.Empty() { this.suite = SuiteRoot(Join(home, "Downloads/oss-cad-suite".ToString())); }
+        if this.suite.Empty() { this.suite = SuiteRoot(Join(&home, "oss-cad-suite".ToString())); }
+        if this.suite.Empty() { this.suite = SuiteRoot(Join(&home, "Downloads/oss-cad-suite".ToString())); }
         if this.suite.Empty() { this.suite = SuiteRoot("C:/oss-cad-suite".ToString()); }
 
         if !this.suite.Empty() {
-            let bin = Join(this.suite, "bin".ToString());
-            let lib = Join(this.suite, "lib".ToString());
-            this.suite_path = Native(bin) + ";" + Native(lib) + ";" + this.plain_path;
-            let suite = Native(this.suite) + "\\";
-            SetEnvironment("GTK_EXE_PREFIX", suite);
-            SetEnvironment("GTK_DATA_PREFIX", suite);
+            let bin = Join(&this.suite, "bin".ToString());
+            let lib = Join(&this.suite, "lib".ToString());
+            this.suite_path = Native(&bin) + ";" + Native(&lib) + ";" + this.plain_path;
+            let suite = Native(&this.suite) + "\\";
+            SetEnvironment("GTK_EXE_PREFIX", &suite);
+            SetEnvironment("GTK_DATA_PREFIX", &suite);
             SetEnvironment("GDK_PIXBUF_MODULEDIR", suite + "lib\\gdk-pixbuf-2.0\\2.10.0\\loaders");
             SetEnvironment("GDK_PIXBUF_MODULE_FILE", suite + "lib\\gdk-pixbuf-2.0\\2.10.0\\loaders.cache");
             SetEnvironment("OPENFPGALOADER_SOJ_DIR", suite + "share\\openFPGALoader");
-            this.yosys = Existing(Join(bin, "yosys.exe".ToString()));
-            this.nextpnr = Existing(Join(bin, "nextpnr-himbaechel.exe".ToString()));
-            this.pack = Existing(Join(bin, "gowin_pack.exe".ToString()));
-            this.verilator = Existing(Join(bin, "verilator_bin.exe".ToString()));
+            this.yosys = Existing(Join(&bin, "yosys.exe".ToString()));
+            this.nextpnr = Existing(Join(&bin, "nextpnr-himbaechel.exe".ToString()));
+            this.pack = Existing(Join(&bin, "gowin_pack.exe".ToString()));
+            this.verilator = Existing(Join(&bin, "verilator_bin.exe".ToString()));
         }
 
-        this.msys = MsysRoot(config.Get(tools, "msys"));
+        this.msys = MsysRoot(config.Get(&tools, "msys"));
         if this.msys.Empty() { this.msys = MsysRoot(Environment("MSYS2_ROOT")); }
         if this.msys.Empty() { this.msys = MsysRoot("C:/msys64".ToString()); }
 
         if this.HasVerilator() {
-            this.verilator_path = Native(Join(this.msys, "ucrt64/bin".ToString())) + ";" + Native(Join(this.msys, "usr/bin".ToString())) + ";" + this.suite_path;
+            this.verilator_path = Native(Join(&this.msys, "ucrt64/bin".ToString())) + ";" + Native(Join(&this.msys, "usr/bin".ToString())) + ";" + this.suite_path;
         }
 
-        this.surfer = Existing(config.Get(tools, "surfer"));
+        this.surfer = Existing(config.Get(&tools, "surfer"));
         if this.surfer.Empty() { this.surfer = FindInPath("surfer.exe"); }
-        if this.surfer.Empty() { this.surfer = Existing(Join(home, "surfer/surfer.exe".ToString())); }
-        if this.surfer.Empty() { this.surfer = DownloadedSurfer(home); }
+        if this.surfer.Empty() { this.surfer = Existing(Join(&home, "surfer/surfer.exe".ToString())); }
+        if this.surfer.Empty() { this.surfer = DownloadedSurfer(&home); }
 
         this.iverilog = this.Program("iverilog.exe");
         this.vvp = this.Program("vvp.exe");
@@ -251,12 +255,12 @@ class Tools {
         this.loader = this.Program("openFPGALoader.exe");
     }
 
-    fn Program(&this, name: *i8) -> String {
+    fn Program(&this, name: &str) -> String {
         let mut candidates = Vector<String>();
-        if !this.suite.Empty() { candidates.PushBack(Join(Join(this.suite, "bin".ToString()), name.ToString())); }
+        if !this.suite.Empty() { candidates.PushBack(Join(Join(&this.suite, "bin".ToString()), name.ToString())); }
         candidates.PushBack(FindInPath(name));
         candidates.PushBack(Join("C:/msys64/ucrt64/bin".ToString(), name.ToString()));
-        FirstFile(candidates)
+        FirstFile(&candidates)
     }
 
     pub fn HasOpen(&this) -> bool {
@@ -264,15 +268,15 @@ class Tools {
     }
 
     pub fn Show(&this) {
-        WriteLine("velesc            " + (if this.velesc.Empty() { "not found".ToString() } else { String(this.velesc) }));
-        WriteLine("gowin             " + (if this.gowin.Empty() { "not found".ToString() } else { String(this.gowin) }));
-        WriteLine("gowin programmer  " + (if this.programmer.Empty() { "not found".ToString() } else { String(this.programmer) }));
-        WriteLine("oss-cad-suite     " + (if this.suite.Empty() { "not found".ToString() } else { String(this.suite) }));
-        WriteLine("iverilog          " + (if this.iverilog.Empty() { "not found".ToString() } else { String(this.iverilog) }));
-        WriteLine("verilator         " + (if this.verilator.Empty() { "not found".ToString() } else { String(this.verilator) }));
-        WriteLine("msys2 (C++)       " + (if this.msys.Empty() { "not found".ToString() } else { String(this.msys) }));
-        WriteLine("surfer            " + (if this.surfer.Empty() { "not found".ToString() } else { String(this.surfer) }));
-        WriteLine("gtkwave           " + (if this.gtkwave.Empty() { "not found".ToString() } else { String(this.gtkwave) }));
-        WriteLine("openFPGALoader    " + (if this.loader.Empty() { "not found".ToString() } else { String(this.loader) }));
+        WriteLine("velesc            " + (if this.velesc.Empty() { "not found".ToString() } else { this.velesc.Copy() }));
+        WriteLine("gowin             " + (if this.gowin.Empty() { "not found".ToString() } else { this.gowin.Copy() }));
+        WriteLine("gowin programmer  " + (if this.programmer.Empty() { "not found".ToString() } else { this.programmer.Copy() }));
+        WriteLine("oss-cad-suite     " + (if this.suite.Empty() { "not found".ToString() } else { this.suite.Copy() }));
+        WriteLine("iverilog          " + (if this.iverilog.Empty() { "not found".ToString() } else { this.iverilog.Copy() }));
+        WriteLine("verilator         " + (if this.verilator.Empty() { "not found".ToString() } else { this.verilator.Copy() }));
+        WriteLine("msys2 (C++)       " + (if this.msys.Empty() { "not found".ToString() } else { this.msys.Copy() }));
+        WriteLine("surfer            " + (if this.surfer.Empty() { "not found".ToString() } else { this.surfer.Copy() }));
+        WriteLine("gtkwave           " + (if this.gtkwave.Empty() { "not found".ToString() } else { this.gtkwave.Copy() }));
+        WriteLine("openFPGALoader    " + (if this.loader.Empty() { "not found".ToString() } else { this.loader.Copy() }));
     }
 }

@@ -14,60 +14,56 @@
  * limitations under the License.
  */
 
-#[include "std/str", "std/vec" : *]
-
 class ConfigEntry {
-    pub section: String,
-    pub key: String,
-    pub values: Vector<String>;
-
-    ConfigEntry(&mut this) {}
+    pub section = String(),
+    pub key = String(),
+    pub values = Vector<String>()
 }
 
 fn StripComment(line: &String) -> String {
-    let mut quote = '\0';
+    let mut quote: u8 = 0;
     let mut i: usize = 0;
 
     while i < line.Length() {
         let character = line[i];
 
-        if quote != '\0' {
-            if quote == '"' && character == '\\' {
+        if quote != 0 {
+            if quote == b'"' && character == b'\\' {
                 i += 1;
             } else if character == quote {
-                quote = '\0';
+                quote = 0;
             }
-        } else if character == '"' || character == '\'' {
+        } else if character == b'"' || character == b'\'' {
             quote = character;
-        } else if character == '#' {
+        } else if character == b'#' {
             return line.SubString(0, i);
         }
 
         i += 1;
     }
 
-    String(line)
+    line.Copy()
 }
 
 fn ArrayClosed(text: &String) -> bool {
     let mut depth = 0i32;
-    let mut quote = '\0';
+    let mut quote: u8 = 0;
     let mut i: usize = 0;
 
     while i < text.Length() {
         let character = text[i];
 
-        if quote != '\0' {
-            if quote == '"' && character == '\\' {
+        if quote != 0 {
+            if quote == b'"' && character == b'\\' {
                 i += 1;
             } else if character == quote {
-                quote = '\0';
+                quote = 0;
             }
-        } else if character == '"' || character == '\'' {
+        } else if character == b'"' || character == b'\'' {
             quote = character;
-        } else if character == '[' {
+        } else if character == b'[' {
             depth += 1;
-        } else if character == ']' {
+        } else if character == b']' {
             depth -= 1;
         }
 
@@ -83,31 +79,31 @@ fn ParseItems(text: &String, values: &mut Vector<String>) -> bool {
     while i < text.Length() {
         let character = text[i];
 
-        if character == ' ' || character == '\t' || character == ',' || character == '[' || character == ']' {
+        if character == b' ' || character == b'\t' || character == b',' || character == b'[' || character == b']' {
             i += 1;
-        } else if character == '"' || character == '\'' {
-            let mut item = String();
+        } else if character == b'"' || character == b'\'' {
+            let mut item = Vector<u8>();
             i += 1;
 
             while i < text.Length() && text[i] != character {
-                if character == '"' && text[i] == '\\' && i + 1 < text.Length() {
+                if character == b'"' && text[i] == b'\\' && i + 1 < text.Length() {
                     i += 1;
                     let escaped = text[i];
-                    item += if escaped == 'n' { '\n' } else if escaped == 't' { '\t' } else { escaped };
+                    item.PushBack(if escaped == b'n' { b'\n' } else if escaped == b't' { b'\t' } else { escaped });
                 } else {
-                    item += text[i];
+                    item.PushBack(text[i]);
                 }
 
                 i += 1;
             }
 
             if i >= text.Length() { return false; }
-            values.PushBack(item);
+            values.PushBack(item.AsSlice().ToValidUtf8());
             i += 1;
         } else {
             let start = i;
 
-            while i < text.Length() && text[i] != ',' && text[i] != ']' {
+            while i < text.Length() && text[i] != b',' && text[i] != b']' {
                 i += 1;
             }
 
@@ -118,13 +114,11 @@ fn ParseItems(text: &String, values: &mut Vector<String>) -> bool {
     true
 }
 
-class Config {
-    pub entries: Vector<ConfigEntry>,
-    pub sections: Vector<String>,
-    pub error: String,
-    tables: Vector<String>;
-
-    Config(&mut this) {}
+pub class Config {
+    pub entries = Vector<ConfigEntry>(),
+    pub sections = Vector<String>(),
+    pub error = String(),
+    tables = Vector<String>();
 
     pub fn Parse(&mut this, text: &String) -> bool {
         let lines = text.Replace("\r", "").Split('\n');
@@ -133,7 +127,7 @@ class Config {
 
         while i < lines.Length() {
             let number = i + 1;
-            let line = StripComment(lines[i]).Strip();
+            let line = StripComment(&lines[i]).Strip();
             i += 1;
             if line.Empty() { continue; }
 
@@ -145,21 +139,21 @@ class Config {
                     if table == name { index += 1; }
                 }
 
-                this.tables.PushBack(name);
+                this.tables.PushBack(name.Copy());
                 section = name + "." + String::FromInteger(index as u64);
-                this.sections.PushBack(section);
+                this.sections.PushBack(section.Copy());
                 continue;
             }
 
             if line.StartsWith('[') && line.EndsWith(']') {
                 section = line.SubString(1, line.Length() - 2).Strip();
-                this.sections.PushBack(section);
+                this.sections.PushBack(section.Copy());
                 continue;
             }
 
             let equals = match line.Find('=') {
-                Option<usize>::Some(index) => index,
-                Option<usize>::None => {
+                Some(index) => index,
+                None => {
                     this.error = "line " + String::FromInteger(number as u64) + ": expected 'key = value'";
                     return false;
                 }
@@ -168,17 +162,17 @@ class Config {
             let mut value = line.SubString(equals + 1).Strip();
 
             if value.StartsWith('[') {
-                while !ArrayClosed(value) && i < lines.Length() {
-                    value += " " + StripComment(lines[i]).Strip();
+                while !ArrayClosed(&value) && i < lines.Length() {
+                    value += " " + StripComment(&lines[i]).Strip();
                     i += 1;
                 }
             }
 
             let mut entry = ConfigEntry();
-            entry.section = section;
+            entry.section = section.Copy();
             entry.key = line.SubString(0, equals).Strip();
 
-            if !ParseItems(value, entry.values) {
+            if !ParseItems(&value, &mut entry.values) {
                 this.error = "line " + String::FromInteger(number as u64) + ": unterminated string";
                 return false;
             }
@@ -189,35 +183,35 @@ class Config {
         true
     }
 
-    pub fn List(&this, section: &String, key: *i8) -> Vector<String> {
+    pub fn List(&this, section: &String, key: &str) -> Vector<String> {
         for entry in this.entries {
-            if entry.section == section && entry.key == key { return entry.values; }
+            if entry.section == section && entry.key == key { return entry.values.Copy(); }
         }
 
         Vector<String>()
     }
 
-    pub fn Get(&this, section: &String, key: *i8) -> String {
+    pub fn Get(&this, section: &String, key: &str) -> String {
         let values = this.List(section, key);
-        if values.Empty() { String() } else { String(values[0]) }
+        if values.Empty() { String() } else { values[0].Copy() }
     }
 
     pub fn Keys(&this, section: &String) -> Vector<String> {
         let mut keys = Vector<String>();
 
         for entry in this.entries {
-            if entry.section == section { keys.PushBack(entry.key); }
+            if entry.section == section { keys.PushBack(entry.key.Copy()); }
         }
 
         keys
     }
 
-    pub fn Tables(&this, name: *i8) -> Vector<String> {
+    pub fn Tables(&this, name: &str) -> Vector<String> {
         let mut found = Vector<String>();
         let prefix = name.ToString() + ".";
 
         for section in this.sections {
-            if section.StartsWith(prefix) { found.PushBack(section); }
+            if section.StartsWith(&prefix) { found.PushBack(section.Copy()); }
         }
 
         found

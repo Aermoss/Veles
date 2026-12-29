@@ -1,0 +1,202 @@
+extern module Offset<AMOUNT, LABEL>(value: in u8, result: out u8, bus: inout u8);
+
+module Features(
+    clk: in clock,
+    rst: in reset,
+    write: in bool,
+    address: in u4,
+    lanes: in u4,
+    data: in u32,
+    word: out u32,
+    flipped: out u32,
+    ones: out u6,
+    pairs: out u4,
+    rom_word: out u32,
+    count: out reg u8 = 0,
+    added: out u8,
+    widened: out u16,
+    carry_bit: out bool,
+    high_nibble: out reg u4 = 0,
+    shifted: out u8,
+    bus: inout u8
+) {
+    reg ram: [u32; 16];
+    reg rom: [u32; 8] = readmemh("Features.hex");
+    reg read_value: u32;
+    reg rom_value: u32;
+    wire total: u6;
+    wire pair_bits: u4;
+    wire acc: u8;
+    wire wide: u16;
+    wire low_bit: bool;
+
+    seq(clk) {
+        for lane in 0..4 {
+            if write && lanes[lane] {
+                ram[address][lane * 8 + 7:lane * 8] <- data[lane * 8 + 7:lane * 8];
+            }
+        }
+
+        read_value <- ram[address];
+        rom_value <- rom[address[2:0]];
+    }
+
+    seq {
+        if write {
+            count <- count + 1;
+        }
+
+        high_nibble <- (data[15:8] + data[7:0])[7:4];
+    }
+
+    comb {
+        acc = data[7:0];
+
+        for i in 0..3 {
+            acc = ((acc as u9) + 1) as u8;
+        }
+    }
+
+    comb {
+        wide = (((data[7:0] as i8) + (data[15:8] as i8)) as i16) as u16;
+        low_bit = (data[7:0] + data[15:8])[0];
+    }
+
+    comb {
+        flipped = 0;
+
+        for i in 0..32 {
+            flipped[i] = data[31 - i];
+        }
+    }
+
+    comb {
+        total = 0;
+
+        for i in 0..32 {
+            if data[i] {
+                total = total + 1;
+            }
+        }
+    }
+
+    comb {
+        pair_bits = 0;
+
+        for i in 0..2 {
+            for j in 0..2 {
+                pair_bits[i * 2 + j] = data[i * 16 + j * 8];
+            }
+        }
+    }
+
+    word = read_value;
+    ones = total;
+    pairs = pair_bits;
+    rom_word = rom_value;
+    added = acc;
+    widened = wide;
+    carry_bit = low_bit;
+
+    let offset = Offset<AMOUNT: (3 + 4), LABEL: "seven"> { value: data[7:0], bus };
+    shifted = offset.result;
+}
+
+const LANES = 3;
+
+module Lane(
+    clk: in clock,
+    rst: in reset,
+    index: in u2,
+    value: in u8,
+    enable: in bool,
+    #[if LANES > 5]
+    unused: in u8,
+    total: out reg u8 = 0,
+    scaled: out u8
+) {
+    seq {
+        if enable {
+            total <- total + value;
+        }
+    }
+
+    scaled = value + (index as u8);
+}
+
+module Picker(values: in [u8; LANES], select: in u2, picked: out u8, flags: out [bool; LANES]) {
+    picked = values[select];
+
+    comb {
+        for i in 0..LANES {
+            flags[i] = values[i] > 10;
+        }
+    }
+}
+
+module Summer(values: in [u8; LANES], total: out u8) {
+    total = values[0] + values[1] + values[2];
+}
+
+module Arrays(
+    clk: in clock,
+    rst: in reset,
+    enable: in bool,
+    data: in u8,
+    select: in u2,
+    totals: out [u8; LANES],
+    picked: out u8,
+    flags: out [bool; LANES],
+    first_scaled: out u8,
+    grid: out u8,
+    mode: out u8,
+    counts: out reg [u4; 2] = 0,
+    sum: out u8
+) {
+    for i in 0..LANES {
+        let lane = Lane { index: i as u2, value: data + (i as u8), enable: enable && (LANES < 5 || missing_signal), unused: missing_signal };
+        let scaled = lane.scaled;
+        reg delayed: u8 = 0;
+
+        seq {
+            delayed <- scaled;
+        }
+
+        totals[i] = lane.total;
+        flags[i] = picker.flags[i];
+    }
+
+    let picker = Picker { values: scaled, select };
+    let summer = Summer { values: lane.total };
+    sum = summer.total;
+    picked = picker.picked;
+    first_scaled = scaled[0] + delayed[LANES - 1];
+
+    for row in 0..2 {
+        for column in 0..2 {
+            let cell: u8 = ((row * 2 + column) as u8) + data;
+        }
+    }
+
+    grid = cell[1][0] + cell[0][1];
+
+    if LANES > 2 {
+        let wide: u8 = 100;
+    } else {
+        let wide: u8 = 200;
+    }
+
+    mode = if LANES > 5 { missing_signal } else { wide };
+
+    seq {
+        if LANES == 3 {
+            counts[0] <- counts[0] + 1;
+        } else {
+            counts[0] <- missing_signal;
+        }
+
+        if enable {
+            counts[1] <- counts[1] + 1;
+        }
+    }
+}

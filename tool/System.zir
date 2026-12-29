@@ -14,165 +14,136 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file" : *]
+use std::file::*;
+use std::io::{WriteErrorLine, WriteLine};
+use std::path::Path;
+use std::proc::Command;
+use std::sys::{FromWide, ToWide};
 
 extern "C" {
-    fn system(command: *i8) -> i32;
-    fn GetEnvironmentVariableA(lpName: *i8, lpBuffer: *mut i8, nSize: u32) -> u32;
-    fn SetEnvironmentVariableA(lpName: *i8, lpValue: *i8) -> i32;
-    fn SetCurrentDirectoryA(lpPathName: *i8) -> i32;
-    fn GetCurrentDirectoryA(nBufferLength: u32, lpBuffer: *mut i8) -> u32;
+    fn _wsystem(command: *u16) -> i32;
+    fn GetEnvironmentVariableW(lpName: *u16, lpBuffer: *mut u16, nSize: u32) -> u32;
+    fn SetEnvironmentVariableW(lpName: *u16, lpValue: *u16) -> i32;
+    fn SetCurrentDirectoryW(lpPathName: *u16) -> i32;
 }
 
 const ENVIRONMENT_LIMIT: usize = 32767;
-const FOLDER_LIMIT: usize = 1024;
 
-fn Environment(name: *i8) -> String {
-    let mut buffer: [i8; 32767];
-    let length = GetEnvironmentVariableA(name, &mut buffer[0], ENVIRONMENT_LIMIT as u32);
-    if length == 0 || length >= ENVIRONMENT_LIMIT as u32 { return String(); }
-    String(&buffer[0] as *i8, 0, length as usize)
+pub fn Environment(name: &str) -> String {
+    let Some(wide) = ToWide(name) else { return String(); };
+    let mut buffer: [u16; 32767] = undefined;
+    let length = unsafe { GetEnvironmentVariableW(wide.Data(), &mut buffer[0], ENVIRONMENT_LIMIT as u32) } as usize;
+    if length == 0 || length >= ENVIRONMENT_LIMIT { return String(); }
+    FromWide(buffer[0..length])
 }
 
-fn SetEnvironment(name: *i8, value: &String) {
-    SetEnvironmentVariableA(name, value.Data());
+pub fn SetEnvironment(name: &str, value: &str) {
+    let (Some(wide), Some(content)) = (ToWide(name), ToWide(value)) else { return; };
+    unsafe { SetEnvironmentVariableW(wide.Data(), content.Data()); }
 }
 
-fn CurrentFolder() -> String {
-    let mut buffer: [i8; 1024];
-    let length = GetCurrentDirectoryA(FOLDER_LIMIT as u32, &mut buffer[0]);
-    if length == 0 || length >= FOLDER_LIMIT as u32 { return String(); }
-    Slashes(String(&buffer[0] as *i8, 0, length as usize))
+pub fn CurrentFolder() -> String {
+    let Ok(path) = AbsolutePath(".") else { return String(); };
+    Slashes(path.Text())
 }
 
 fn EnterFolder(path: &String) -> bool {
-    SetCurrentDirectoryA(Native(path).Data()) != 0
+    let Some(wide) = ToWide(Native(path)) else { return false; };
+    unsafe { SetCurrentDirectoryW(wide.Data()) != 0 }
 }
 
-fn Slashes(path: &String) -> String {
+pub fn Slashes(path: &String) -> String {
     path.Replace("\\", "/")
 }
 
-fn Join(folder: &String, name: &String) -> String {
-    Slashes(JoinPath(folder, name))
+pub fn Join(folder: &String, name: &String) -> String {
+    Slashes(Path(folder).Join(name).Text())
 }
 
-fn Native(path: &String) -> String {
+pub fn Native(path: &String) -> String {
     path.Replace("/", "\\")
 }
 
-fn Quote(text: &String) -> String {
-    "\"" + text + "\""
+pub fn IsAbsolute(path: &String) -> bool {
+    (path.Length() > 1 && path[1] == b':') || path.StartsWith('/') || path.StartsWith('\\')
 }
 
-fn IsAbsolute(path: &String) -> bool {
-    (path.Length() > 1 && path[1] == ':') || path.StartsWith('/') || path.StartsWith('\\')
+pub fn Parent(path: &String) -> String {
+    Path(path).Parent().ToString()
 }
 
-fn Parent(path: &String) -> String {
-    let (folder, _) = SplitPath(String(path));
-    folder
+pub fn FileName(path: &String) -> String {
+    Path(path).FileName()
 }
 
-fn FileName(path: &String) -> String {
-    let (_, name) = SplitPath(String(path));
-    name
+pub fn Stem(path: &String) -> String {
+    Path(path).Stem()
 }
 
-fn Stem(path: &String) -> String {
-    let (name, _) = SplitExtension(FileName(path));
-    name
-}
-
-fn MakeFolders(path: &String) -> bool {
+pub fn MakeFolders(path: &String) -> bool {
     if path.Empty() || FolderExists(path) { return true; }
     let parent = Parent(path);
-    if !parent.Empty() && !(parent == path) && !MakeFolders(parent) { return false; }
+    if !parent.Empty() && parent != path && !MakeFolders(&parent) { return false; }
 
-    match CreateFolder(path) {
-        Result<(), IOError>::Ok(_) => true,
-        Result<(), IOError>::Err(_) => FolderExists(path)
+    CreateFolder(path).IsOk() || FolderExists(path)
+}
+
+pub fn CopyFile(source: &String, target: &String) -> Result<(), IOError> {
+    File::WriteBytes(target, File::ReadBytes(source)?.AsSlice())
+}
+
+pub fn ReadText(path: &String) -> String {
+    match File::ReadBytes(path) {
+        Ok(bytes) => bytes.AsSlice().ToValidUtf8().Replace("\r", ""),
+        Err(_) => String()
     }
 }
 
-fn RemoveTree(path: &String) -> bool {
-    if !FolderExists(path) { return true; }
-
-    if let Result<Vector<FolderEntry>, IOError>::Ok(entries) = ListFolder(path) {
-        for entry in entries {
-            if entry.name == "." || entry.name == ".." { continue; }
-            let child = Join(path, entry.name);
-
-            if entry.kind == EntryKind::Folder {
-                if !RemoveTree(child) { return false; }
-            } else if let Result<(), IOError>::Err(_) = RemoveFile(child) {
-                return false;
-            }
-        }
-    }
-
-    match RemoveFolder(path) {
-        Result<(), IOError>::Ok(_) => true,
-        Result<(), IOError>::Err(_) => false
-    }
+pub fn WriteText(path: &String, text: &String) -> bool {
+    let Err(error) = File::WriteText(path, text) else { return true; };
+    WriteErrorLine("veles: cannot write " + path + ": " + error.ToString());
+    false
 }
 
-fn CopyFile(source: &String, target: &String) -> bool {
-    match File::ReadBytes(source) {
-        Result<Vector<u8>, IOError>::Ok(bytes) => {
-            match File::WriteBytes(target, bytes) {
-                Result<(), IOError>::Ok(_) => true,
-                Result<(), IOError>::Err(_) => false
-            }
-        },
-        Result<Vector<u8>, IOError>::Err(_) => false
-    }
-}
-
-fn ReadText(path: &String) -> String {
-    match File::ReadText(path) {
-        Result<String, IOError>::Ok(text) => text.Replace("\r", ""),
-        Result<String, IOError>::Err(_) => String()
-    }
-}
-
-fn WriteText(path: &String, text: &String) -> bool {
-    match File::WriteText(path, text) {
-        Result<(), IOError>::Ok(_) => true,
-        Result<(), IOError>::Err(error) => {
-            WriteErrorLine("veles: cannot write " + path + ": " + error.ToString());
-            false
-        }
-    }
-}
-
-fn FindInPath(name: *i8) -> String {
+pub fn FindInPath(name: &str) -> String {
     for folder in Environment("PATH").Split(';') {
         if folder.Empty() { continue; }
         let candidate = Join(folder, name.ToString());
-        if FileExists(candidate) { return Slashes(candidate); }
+        if FileExists(&candidate) { return Slashes(&candidate); }
     }
 
     String()
 }
 
-fn Run(program: &String, arguments: &String, log: &String) -> i32 {
-    let mut line = Quote(Native(program)) + " " + arguments;
-    if !log.Empty() { line += " > " + Quote(Native(log)) + " 2>&1"; }
-    let command = Quote(line);
-    system(command.Data())
+pub fn Run(command: &Command) -> i32 {
+    match command.Run() {
+        Ok(code) => code,
+        Err(error) => {
+            WriteErrorLine("veles: cannot run " + command.ToString() + ": " + error.ToString());
+            -1
+        }
+    }
 }
 
-fn Launch(program: &String, arguments: &String) {
-    let command = Quote("start \"\" " + Quote(Native(program)) + " " + arguments);
-    system(command.Data());
+pub fn RunLogged(command: &mut Command, log: &str) -> i32 {
+    command.Output(log);
+    Run(command)
 }
 
-fn Lines(path: &String) -> Vector<String> {
+pub fn RunShell(line: &String, folder: &String) -> i32 {
+    let Some(wide) = ToWide("\"" + line + "\"") else { return -1; };
+    let previous = CurrentFolder();
+    if !EnterFolder(folder) { return -1; }
+    let code = unsafe { _wsystem(wide.Data()) };
+    EnterFolder(&previous);
+    code
+}
+
+pub fn Lines(path: &String) -> Vector<String> {
     ReadText(path).Split('\n')
 }
 
-fn ShowMatches(path: &String, pattern: *i8, limit: usize) {
+pub fn ShowMatches(path: &String, pattern: &str, limit: usize) {
     let mut shown: usize = 0;
 
     for line in Lines(path) {
@@ -183,12 +154,8 @@ fn ShowMatches(path: &String, pattern: *i8, limit: usize) {
     }
 }
 
-fn ShowTail(path: &String, count: usize) {
+pub fn ShowTail(path: &String, count: usize) {
     let lines = Lines(path);
-    let mut start = if lines.Length() > count { lines.Length() - count } else { 0 };
-
-    while start < lines.Length() {
-        WriteLine("  " + lines[start]);
-        start += 1;
-    }
+    let start = if lines.Length() > count { lines.Length() - count } else { 0 };
+    for line in lines.AsSlice()[start..] { WriteLine("  " + line); }
 }

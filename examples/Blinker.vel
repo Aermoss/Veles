@@ -1,0 +1,16 @@
+enum State { Idle, Busy }
+
+module Blinker(clk: in clock, rst: in reset, led: out bool) {
+    reg count: u24 = 0;
+    reg state: State = State::Idle;
+
+    led = state == State::Busy;
+
+    seq {
+        count <- count + 1;
+
+        if count == 0 {
+            state <- if state == State::Idle { State::Busy } else { State::Idle };
+        }
+    }
+}

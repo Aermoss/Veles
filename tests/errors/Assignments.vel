@@ -1,0 +1,7 @@
+module Assignments(clk: in clock, a: in u8, y: out u8, q: out reg u8) {
+    reg r: u8 = 0;
+    comb { y <- a; }
+    seq { q = a; r <- a; }
+    r = a;
+    a = 1;
+}

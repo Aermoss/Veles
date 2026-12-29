@@ -1,0 +1,908 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::WriteLine;
+use std::str::FromC;
+use std::thrd::{Mutex, Thread, ThreadFunction};
+use tool::Project::Failed;
+
+class SerialSettings {
+    pub length: u32 = 28,
+    pub baud: u32 = 0,
+    pub flags: u32 = 0,
+    pub reserved: u16 = 0,
+    pub xon_limit: u16 = 0,
+    pub xoff_limit: u16 = 0,
+    pub byte_size: u8 = 0,
+    pub parity: u8 = 0,
+    pub stop_bits: u8 = 0,
+    pub xon: i8 = 0,
+    pub xoff: i8 = 0,
+    pub error: i8 = 0,
+    pub eof: i8 = 0,
+    pub event: i8 = 0,
+    pub reserved_last: u16 = 0
+}
+
+class SerialTimeouts {
+    pub read_interval: u32 = 0,
+    pub read_multiplier: u32 = 0,
+    pub read_constant: u32 = 0,
+    pub write_multiplier: u32 = 0,
+    pub write_constant: u32 = 0
+}
+
+class Overlapped {
+    pub internal: usize = 0,
+    pub internal_high: usize = 0,
+    pub offset: u32 = 0,
+    pub offset_high: u32 = 0,
+    pub event: *mut void = null
+}
+
+class ConsoleKey {
+    pub event_type: u16 = 0,
+    pub padding: u16 = 0,
+    pub key_down = 0,
+    pub repeat_count: u16 = 0,
+    pub virtual_key: u16 = 0,
+    pub scan_code: u16 = 0,
+    pub character: u16 = 0,
+    pub control_state: u32 = 0
+}
+
+const GENERIC_READ: u32 = 0x80000000;
+const GENERIC_WRITE: u32 = 0x40000000;
+const OPEN_EXISTING: u32 = 0x00000003;
+const STD_OUTPUT_HANDLE: u32 = 0xFFFFFFF5;
+
+extern "C" {
+    fn CloseHandle(hObject: *mut void) -> i32;
+    fn CreateFileA(lpFileName: *i8, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: *mut void, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: *mut void) -> *mut void;
+    safe fn GetLastError() -> u32;
+    safe fn GetStdHandle(nStdHandle: u32) -> *mut void;
+    fn ReadFile(hFile: *mut void, lpBuffer: *mut u8, nNumberOfBytesToRead: u32, lpNumberOfBytesRead: *mut u32, lpOverlapped: *mut void) -> i32;
+    fn WaitForSingleObject(hHandle: *mut void, dwMilliseconds: u32) -> u32;
+    fn WriteFile(hFile: *mut void, lpBuffer: *u8, nNumberOfBytesToWrite: u32, lpNumberOfBytesWritten: *mut u32, lpOverlapped: *mut void) -> i32;
+    fn GetCommState(hFile: *mut void, lpDCB: *mut SerialSettings) -> i32;
+    fn SetCommState(hFile: *mut void, lpDCB: *mut SerialSettings) -> i32;
+    fn SetCommTimeouts(hFile: *mut void, lpCommTimeouts: *mut SerialTimeouts) -> i32;
+    fn CreateEventA(lpEventAttributes: *mut void, bManualReset: i32, bInitialState: i32, lpName: *i8) -> *mut void;
+    fn GetOverlappedResult(hFile: *mut void, lpOverlapped: *mut Overlapped, lpNumberOfBytesTransferred: *mut u32, bWait: i32) -> i32;
+    fn QueryDosDeviceA(lpDeviceName: *i8, lpTargetPath: *mut i8, ucchMax: u32) -> u32;
+    fn GetConsoleMode(hConsoleHandle: *mut void, lpMode: *mut u32) -> i32;
+    fn SetConsoleMode(hConsoleHandle: *mut void, dwMode: u32) -> i32;
+    fn SetConsoleOutputCP(wCodePageID: u32) -> i32;
+    fn ReadConsoleInputW(hConsoleInput: *mut void, lpBuffer: *mut ConsoleKey, nLength: u32, lpNumberOfEventsRead: *mut u32) -> i32;
+    fn LoadLibraryA(lpLibFileName: *i8) -> *mut void;
+    fn GetProcAddress(hModule: *mut void, lpProcName: *i8) -> *mut void;
+}
+
+const SERIAL_BINARY: u32 = 1;
+const SERIAL_OVERLAPPED: u32 = 0x40000000;
+const SERIAL_PENDING: u32 = 997;
+const SERIAL_READ_WAIT: u32 = 100;
+const SERIAL_BUFFER: usize = 4096;
+const CONSOLE_UTF8: u32 = 65001;
+const CONSOLE_KEY_EVENT: u16 = 1;
+const CONSOLE_PROCESSED_OUTPUT: u32 = 0x0001;
+const CONSOLE_VIRTUAL_TERMINAL: u32 = 0x0004;
+const CONSOLE_WINDOW_INPUT: u32 = 0x0008;
+const TERMINAL_EXIT: u16 = 0x1D;
+const DEVICE_LIST: usize = 65536;
+const MOUSE_PRESS: u32 = 1000;
+const MOUSE_DRAG: u32 = 1002;
+const MOUSE_MOTION: u32 = 1003;
+const MOUSE_SGR: u32 = 1006;
+const MOUSE_PIXELS: u32 = 1016;
+const CELL_WIDTH: i32 = 8;
+const CELL_HEIGHT: i32 = 16;
+const QUERY_LIMIT: usize = 24;
+
+fn ConsoleKeySequence(virtual_key: u32) -> &str {
+    match virtual_key {
+        0x26 => "\x1B[A",
+        0x28 => "\x1B[B",
+        0x27 => "\x1B[C",
+        0x25 => "\x1B[D",
+        0x24 => "\x1B[H",
+        0x23 => "\x1B[F",
+        0x2E => "\x1B[3~",
+        _ => ""
+    }
+}
+
+fn SerialPorts() -> Vector<u32> {
+    let mut ports = Vector<u32>();
+    let mut names = Vector<u8>();
+    names.Resize(DEVICE_LIST);
+    let length = unsafe { QueryDosDeviceA(null, names.Data() as *mut i8, DEVICE_LIST as u32) as usize };
+    let mut start: usize = 0;
+
+    while start < length {
+        let mut end = start;
+
+        while end < length && names[end] != b'\0' {
+            end += 1;
+        }
+
+        if end - start > 3 && names[start] == b'C' && names[start + 1] == b'O' && names[start + 2] == b'M' {
+            let mut number: u32 = 0;
+            let mut digits = true;
+
+            for i in (start + 3)..end {
+                if names[i].IsAsciiDigit() {
+                    number = number * 10 + (names[i] - b'0') as u32;
+                } else {
+                    digits = false;
+                }
+            }
+
+            if digits {
+                ports.PushBack(number);
+            }
+        }
+
+        start = end + 1;
+    }
+
+    ports
+}
+
+fn ChoosePort(requested: &String) -> String {
+    if !requested.Empty() {
+        return requested.Copy();
+    }
+
+    let ports = SerialPorts();
+    let mut chosen: u32 = 0;
+    let mut others = String();
+
+    for port in ports {
+        if port > chosen {
+            if chosen != 0 {
+                others += " COM" + String::FromInteger(chosen as u64);
+            }
+
+            chosen = port;
+        } else {
+            others += " COM" + String::FromInteger(port as u64);
+        }
+    }
+
+    if chosen == 0 {
+        return String();
+    }
+
+    if !others.Empty() {
+        WriteLine("veles: using COM" + String::FromInteger(chosen as u64) + " (also found" + others + "); set 'port' under [board] or pass --port to choose");
+    }
+
+    "COM" + String::FromInteger(chosen as u64)
+}
+
+class Terminal {
+    pub port: *mut void = null,
+    pub input: *mut void = null,
+    pub output: *mut void = null,
+    pub done = false,
+    pub tracking: u32 = 0,
+    pub sgr = false,
+    pub pixels = false,
+    pub answer_queries = false,
+    pub screen_width = 0,
+    pub screen_height = 0,
+    write_lock = Mutex(),
+    state: u32 = 0,
+    number: u32 = 0,
+    numbers = Vector<u32>(),
+    pending = Vector<u8>(),
+    written: *mut void;
+
+    Terminal(&mut this) {
+        this.written = unsafe { CreateEventA(null, 1, 0, null) };
+    }
+
+    ~Terminal(&mut this) {
+        unsafe { CloseHandle(this.written); }
+    }
+
+    pub fn Finished(&this) -> bool {
+        unsafe { volatile_read(&this.done as *bool) }
+    }
+
+    pub fn Finish(&mut this) {
+        unsafe { volatile_write(&mut this.done as *mut bool, true); }
+    }
+
+    pub fn Send(&mut this, data: &str) {
+        let mut written: u32 = 0;
+        let mut overlapped = Overlapped();
+        overlapped.event = this.written;
+        this.write_lock.Lock();
+
+        unsafe {
+            if WriteFile(this.port, data.AsBytes().Data(), data.Length() as u32, &mut written, &mut overlapped as *mut void) == 0 && GetLastError() == SERIAL_PENDING {
+                GetOverlappedResult(this.port, &mut overlapped, &mut written, 1);
+            }
+        }
+
+        this.write_lock.Unlock();
+    }
+
+    pub fn SendText(&mut this, text: &str) {
+        this.Send(text);
+    }
+
+    pub fn SendCode(&mut this, code: u32) {
+        if let Some(character) = char::FromCodePoint(code) { this.SendText(&character.ToString()); }
+    }
+
+    fn Watch(&mut this, value: u8) {
+        match this.state {
+            0 => {
+                if value == 0x1B {
+                    this.state = 1;
+                }
+            },
+            1 => { this.state = if value == b'[' { 2 } else { 0 }; },
+            2 => {
+                this.state = if value == b'?' { 3 } else { 0 };
+                this.number = 0;
+                this.numbers.Clear();
+            },
+            _ if value >= b'0' && value <= b'9' => { this.number = this.number * 10 + (value - b'0') as u32; },
+            _ if value == b';' => {
+                this.numbers.PushBack(this.number);
+                this.number = 0;
+            },
+            _ => {
+                this.numbers.PushBack(this.number);
+                this.state = 0;
+
+                if value == b'h' || value == b'l' {
+                    let enable = value == b'h';
+
+                    for i in 0..this.numbers.Length() {
+                        let mode = this.numbers[i];
+
+                        match mode {
+                            MOUSE_PRESS | MOUSE_DRAG | MOUSE_MOTION => { this.tracking = if enable { mode } else { 0 }; },
+                            MOUSE_SGR => { this.sgr = enable; },
+                            MOUSE_PIXELS => {
+                                this.pixels = enable;
+                                this.sgr = enable || this.sgr;
+                            },
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn Answer(&mut this) -> bool {
+        match this.pending.AsSlice() {
+            b"\x1B[?1016$p" => {
+                let answer = if this.pixels { "\x1B[?1016;1$y" } else { "\x1B[?1016;2$y" };
+                this.SendText(answer.ToString());
+            },
+            b"\x1B[14t" => { this.SendText("\x1B[4;" + String::FromInteger(this.screen_height as u64) + ";" + String::FromInteger(this.screen_width as u64) + "t"); },
+            b"\x1B[18t" => {
+                this.SendText("\x1B[8;" + String::FromInteger((this.screen_height / CELL_HEIGHT) as u64) + ";" + String::FromInteger((this.screen_width / CELL_WIDTH) as u64) + "t");
+            },
+            _ => { return false; }
+        }
+
+        true
+    }
+
+    fn Filter(&mut this, value: u8, shown: &mut Vector<u8>) {
+        if !this.answer_queries {
+            shown.PushBack(value);
+            return;
+        }
+
+        if this.pending.Empty() {
+            if value == b'\x1B' {
+                this.pending.PushBack(value);
+            } else {
+                shown.PushBack(value);
+            }
+
+            return;
+        }
+
+        this.pending.PushBack(value);
+        let length = this.pending.Length();
+
+        if (length == 2 && value != b'[') || length > QUERY_LIMIT {
+            shown += this.pending;
+            this.pending.Clear();
+        } else if length > 2 && value >= 0x40 && value <= 0x7E {
+            if !this.Answer() {
+                shown += this.pending;
+            }
+
+            this.pending.Clear();
+        }
+    }
+
+    pub fn ReadPort(&mut this) {
+        let mut buffer = Vector<u8>();
+        buffer.Resize(SERIAL_BUFFER);
+        let mut overlapped = Overlapped();
+        overlapped.event = unsafe { CreateEventA(null, 1, 0, null) };
+
+        while !this.Finished() {
+            let mut count: u32 = 0;
+
+            if unsafe { ReadFile(this.port, buffer.Data(), SERIAL_BUFFER as u32, &mut count, &mut overlapped as *mut void) == 0
+                && (GetLastError() != SERIAL_PENDING || GetOverlappedResult(this.port, &mut overlapped, &mut count, 1) == 0) } {
+                this.Finish();
+                break;
+            }
+
+            if count > 0 {
+                let mut shown = Vector<u8>();
+
+                for i in 0..(count as usize) {
+                    this.Watch(buffer[i]);
+                    this.Filter(buffer[i], &mut shown);
+                }
+
+                if !shown.Empty() {
+                    let mut written: u32 = 0;
+                    unsafe { WriteFile(this.output, shown.Data(), shown.Length() as u32, &mut written, null); }
+                }
+            }
+        }
+
+        unsafe { CloseHandle(overlapped.event); }
+    }
+
+    pub fn ReadKeyboard(&mut this) {
+        let mut high_surrogate: u32 = 0;
+
+        while !this.Finished() {
+            let mut key = ConsoleKey();
+            let mut count: u32 = 0;
+
+            if unsafe { WaitForSingleObject(this.input, SERIAL_READ_WAIT) != 0 } {
+                continue;
+            }
+
+            if unsafe { ReadConsoleInputW(this.input, &mut key, 1, &mut count) == 0 } {
+                break;
+            }
+
+            if count == 0 || key.event_type != CONSOLE_KEY_EVENT || key.key_down == 0 {
+                continue;
+            }
+
+            if key.character == TERMINAL_EXIT {
+                this.Finish();
+                break;
+            }
+
+            let sequence = ConsoleKeySequence(key.virtual_key as u32);
+            let character = key.character as u32;
+
+            if !sequence.Empty() {
+                this.SendText(sequence);
+            } else if character >= 0xD800 && character < 0xDC00 {
+                high_surrogate = character;
+            } else if character >= 0xDC00 && character < 0xE000 {
+                if high_surrogate != 0 {
+                    this.SendCode(0x10000 + ((high_surrogate - 0xD800) << 10) + (character & 0x3FF));
+                }
+
+                high_surrogate = 0;
+            } else if character != 0 {
+                this.SendCode(character);
+            }
+        }
+    }
+}
+
+type PadInit = fn(u32) -> bool;
+type PadHint = fn(*i8, *i8) -> bool;
+type PadTicks = fn() -> u64;
+type PadCreateWindow = fn(*i8, i32, i32, u64) -> *mut void;
+type PadCreateRenderer = fn(*mut void, *i8) -> *mut void;
+type PadLogical = fn(*mut void, i32, i32, i32) -> bool;
+type PadFlag = fn(*mut void, bool) -> bool;
+type PadAction = fn(*mut void) -> bool;
+type PadColor = fn(*mut void, u8, u8, u8, u8) -> bool;
+type PadLine = fn(*mut void, f32, f32, f32, f32) -> bool;
+type PadText = fn(*mut void, f32, f32, *i8) -> bool;
+type PadTitle = fn(*mut void, *i8) -> bool;
+type PadWait = fn(*mut u64, i32) -> bool;
+type PadConvert = fn(*mut void, *mut u64) -> bool;
+type PadError = fn() -> *i8;
+
+const PAD_INIT_VIDEO: u32 = 0x20;
+const PAD_RESIZABLE: u64 = 32;
+const PAD_LETTERBOX: i32 = 2;
+const PAD_QUIT: u32 = 0x100;
+const PAD_CLOSE: u32 = 0x210;
+const PAD_FOCUS_LOST: u32 = 0x20F;
+const PAD_KEY_DOWN: u32 = 0x300;
+const PAD_TEXT_INPUT: u32 = 0x303;
+const PAD_MOTION: u32 = 0x400;
+const PAD_BUTTON_DOWN: u32 = 0x401;
+const PAD_BUTTON_UP: u32 = 0x402;
+const PAD_WHEEL: u32 = 0x403;
+const PAD_CONTROL: u32 = 0xC0;
+const PAD_CAPTURE_KEY: u32 = 0x40000045;
+const PAD_FRAME_MS: i32 = 16;
+const PAD_EVENT_WORDS: usize = 16;
+const PAD_GRID: i32 = 80;
+const PAD_CROSS: f32 = 12.0;
+
+fn PadKeySequence(key: u32) -> &str {
+    match key {
+        0x4000004F => "\x1B[C",
+        0x40000050 => "\x1B[D",
+        0x40000051 => "\x1B[B",
+        0x40000052 => "\x1B[A",
+        0x4000004A => "\x1B[H",
+        0x4000004D => "\x1B[F",
+        0x7F => "\x1B[3~",
+        0x0D => "\r",
+        0x08 => "\x08",
+        0x09 => "\t",
+        0x1B => "\x1B",
+        _ => ""
+    }
+}
+
+class MousePad {
+    pub error = String(),
+    module: *mut void = null,
+    window: *mut void = null,
+    renderer: *mut void = null,
+    set_relative: *mut void = null,
+    clear: *mut void = null,
+    present: *mut void = null,
+    color: *mut void = null,
+    line: *mut void = null,
+    text: *mut void = null,
+    title: *mut void = null,
+    wait: *mut void = null,
+    convert: *mut void = null,
+    get_error: *mut void = null,
+    ticks: *mut void = null,
+    event = Vector<u64>(),
+    motion: u32 = 0,
+    motion_pending = false,
+    motion_at: u64 = 0,
+    drawn_at: u64 = 0,
+    width = 640,
+    height = 480,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    buttons: u32 = 0,
+    captured = false,
+    reported_x = -1,
+    reported_y = -1;
+
+    fn Procedure(&mut this, name: &str) -> *mut void {
+        let address = unsafe { GetProcAddress(this.module, name.ToString().Data()) };
+
+        if address == null && this.error.Empty() {
+            this.error = "SDL3.dll has no " + name.ToString();
+        }
+
+        address
+    }
+
+    fn Fail(&mut this, step: &str) -> bool {
+        unsafe { this.error = step + " failed: " + FromC((this.get_error as PadError)()); }
+        false
+    }
+
+    pub fn Open(&mut this, width: i32, height: i32) -> bool {
+        (this.width, this.height) = (width, height);
+        (this.x, this.y) = ((width / 2) as f32, (height / 2) as f32);
+        this.module = unsafe { LoadLibraryA("SDL3.dll") };
+
+        if this.module == null {
+            this.error = "cannot load SDL3.dll for --mouse; install SDL3 or put SDL3.dll on PATH".ToString();
+            return false;
+        }
+
+        let init = this.Procedure("SDL_Init");
+        let hint = this.Procedure("SDL_SetHint");
+        let create_window = this.Procedure("SDL_CreateWindow");
+        let create_renderer = this.Procedure("SDL_CreateRenderer");
+        let logical = this.Procedure("SDL_SetRenderLogicalPresentation");
+        let start_text = this.Procedure("SDL_StartTextInput");
+        this.set_relative = this.Procedure("SDL_SetWindowRelativeMouseMode");
+        this.clear = this.Procedure("SDL_RenderClear");
+        this.present = this.Procedure("SDL_RenderPresent");
+        this.color = this.Procedure("SDL_SetRenderDrawColor");
+        this.line = this.Procedure("SDL_RenderLine");
+        this.text = this.Procedure("SDL_RenderDebugText");
+        this.title = this.Procedure("SDL_SetWindowTitle");
+        this.wait = this.Procedure("SDL_WaitEventTimeout");
+        this.convert = this.Procedure("SDL_ConvertEventToRenderCoordinates");
+        this.get_error = this.Procedure("SDL_GetError");
+        this.ticks = this.Procedure("SDL_GetTicks");
+
+        if !this.error.Empty() {
+            return false;
+        }
+
+        unsafe { (hint as PadHint)("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1"); }
+
+        if unsafe { !(init as PadInit)(PAD_INIT_VIDEO) } {
+            return this.Fail("SDL_Init");
+        }
+
+        unsafe { this.window = (create_window as PadCreateWindow)("Veles mouse", width, height, PAD_RESIZABLE); }
+
+        if this.window == null {
+            return this.Fail("SDL_CreateWindow");
+        }
+
+        unsafe { this.renderer = (create_renderer as PadCreateRenderer)(this.window, null); }
+
+        if this.renderer == null {
+            return this.Fail("SDL_CreateRenderer");
+        }
+
+        unsafe {
+            (logical as PadLogical)(this.renderer, width, height, PAD_LETTERBOX);
+            (start_text as PadAction)(this.window);
+        }
+        this.event.Resize(PAD_EVENT_WORDS);
+        true
+    }
+
+    fn Report(&mut this, terminal: &mut Terminal, code: u32, release: bool) {
+        if terminal.tracking == 0 || !terminal.sgr {
+            return;
+        }
+
+        let (x, y) = (this.x as i32, this.y as i32);
+        let column = if terminal.pixels { x + 1 } else { x / CELL_WIDTH + 1 };
+        let row = if terminal.pixels { y + 1 } else { y / CELL_HEIGHT + 1 };
+        terminal.SendText("\x1B[<" + String::FromInteger(code as u64) + ";" + String::FromInteger(column as u64) + ";" + String::FromInteger(row as u64) + (if release { "m" } else { "M" }));
+    }
+
+    fn Move(&mut this, terminal: &mut Terminal) {
+        this.x = if this.x < 0.0 { 0.0 } else if this.x > (this.width - 1) as f32 { (this.width - 1) as f32 } else { this.x };
+        this.y = if this.y < 0.0 { 0.0 } else if this.y > (this.height - 1) as f32 { (this.height - 1) as f32 } else { this.y };
+        let (x, y) = (this.x as i32, this.y as i32);
+        let moved = if terminal.pixels { x != this.reported_x || y != this.reported_y }
+            else { x / CELL_WIDTH != this.reported_x / CELL_WIDTH || y / CELL_HEIGHT != this.reported_y / CELL_HEIGHT };
+
+        if !moved {
+            return;
+        }
+
+        (this.reported_x, this.reported_y) = (x, y);
+
+        if this.buttons != 0 && terminal.tracking >= MOUSE_DRAG {
+            let button: u32 = if (this.buttons & 1) != 0 { 0 } else if (this.buttons & 2) != 0 { 1 } else { 2 };
+            (this.motion, this.motion_pending) = (button + 32, true);
+        } else if terminal.tracking == MOUSE_MOTION {
+            (this.motion, this.motion_pending) = (35, true);
+        }
+    }
+
+    fn Flush(&mut this, terminal: &mut Terminal, now: bool) {
+        let time = unsafe { (this.ticks as PadTicks)() };
+
+        if this.motion_pending && (now || time - this.motion_at >= PAD_FRAME_MS as u64) {
+            (this.motion_pending, this.motion_at) = (false, time);
+            this.Report(terminal, this.motion, false);
+        }
+    }
+
+    fn Capture(&mut this, enable: bool) {
+        this.captured = enable;
+        unsafe {
+            (this.set_relative as PadFlag)(this.window, enable);
+            (this.title as PadTitle)(this.window, if enable { "Veles mouse - captured, F12 releases" } else { "Veles mouse" });
+        }
+    }
+
+    fn ReleaseAll(&mut this, terminal: &mut Terminal) {
+        this.Flush(terminal, true);
+
+        for number in 1..4 {
+            let bit = 1u32 << (number - 1);
+
+            if (this.buttons & bit) != 0 {
+                this.buttons &= !bit;
+                this.Report(terminal, (number - 1) as u32, true);
+            }
+        }
+    }
+
+    fn Handle(&mut this, terminal: &mut Terminal) {
+        let base = this.event.Data() as usize;
+        let kind = unsafe { *(base as *u32) };
+
+        if kind >= PAD_MOTION && kind <= PAD_WHEEL {
+            unsafe { (this.convert as PadConvert)(this.renderer, this.event.Data()); }
+        }
+
+        match kind {
+            PAD_QUIT | PAD_CLOSE => { terminal.Finish(); },
+            PAD_FOCUS_LOST => {
+                this.ReleaseAll(terminal);
+
+                if this.captured {
+                    this.Capture(false);
+                }
+            },
+            PAD_KEY_DOWN => {
+                let key = unsafe { *((base + 28) as *u32) };
+                let modifiers = unsafe { *((base + 32) as *u16) as u32 };
+                let sequence = PadKeySequence(key);
+
+                if key == PAD_CAPTURE_KEY {
+                    this.Capture(!this.captured);
+                } else if (modifiers & PAD_CONTROL) != 0 && key == ']' as u32 {
+                    terminal.Finish();
+                } else if (modifiers & PAD_CONTROL) != 0 && key >= 'a' as u32 && key <= 'z' as u32 {
+                    terminal.SendCode(key & 0x1F);
+                } else if !sequence.Empty() {
+                    terminal.SendText(sequence);
+                }
+            },
+            PAD_TEXT_INPUT => {
+                let text = unsafe { *((base + 24) as *usize) as *i8 };
+
+                if text != null {
+                    terminal.SendText(unsafe { FromC(text) });
+                }
+            },
+            PAD_MOTION => {
+                if this.captured {
+                    unsafe {
+                        this.x += *((base + 36) as *f32);
+                        this.y += *((base + 40) as *f32);
+                    }
+                } else {
+                    unsafe {
+                        this.x = *((base + 28) as *f32);
+                        this.y = *((base + 32) as *f32);
+                    }
+                }
+
+                this.Move(terminal);
+            },
+            PAD_BUTTON_DOWN | PAD_BUTTON_UP => {
+                let number = unsafe { *((base + 24) as *u8) as u32 };
+
+                if number >= 1 && number <= 3 {
+                    if !this.captured {
+                        unsafe {
+                            this.x = *((base + 28) as *f32);
+                            this.y = *((base + 32) as *f32);
+                        }
+                        this.Move(terminal);
+                    }
+
+                    let bit = 1u32 << (number - 1);
+                    let down = kind == PAD_BUTTON_DOWN;
+                    let held = (this.buttons & bit) != 0;
+                    this.Flush(terminal, true);
+                    this.buttons = if down { this.buttons | bit } else { this.buttons & !bit };
+
+                    if down || held {
+                        this.Report(terminal, number - 1, !down);
+                    }
+                }
+            },
+            PAD_WHEEL => {
+                let amount = unsafe { *((base + 28) as *f32) };
+                this.Flush(terminal, true);
+
+                if amount > 0.0 {
+                    this.Report(terminal, 64, false);
+                } else if amount < 0.0 {
+                    this.Report(terminal, 65, false);
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn Draw(&mut this, terminal: &Terminal) {
+        let color = unsafe { this.color as PadColor };
+        let line = unsafe { this.line as PadLine };
+        let text = unsafe { this.text as PadText };
+        let (right, bottom) = ((this.width - 1) as f32, (this.height - 1) as f32);
+        color(this.renderer, 20, 22, 30, 255);
+        unsafe { (this.clear as PadAction)(this.renderer); }
+        color(this.renderer, 40, 44, 58, 255);
+        let mut grid = PAD_GRID;
+
+        while grid < this.width {
+            line(this.renderer, grid as f32, 0.0, grid as f32, bottom);
+            grid += PAD_GRID;
+        }
+
+        grid = PAD_GRID;
+
+        while grid < this.height {
+            line(this.renderer, 0.0, grid as f32, right, grid as f32);
+            grid += PAD_GRID;
+        }
+
+        color(this.renderer, 90, 96, 120, 255);
+        line(this.renderer, 0.0, 0.0, right, 0.0);
+        line(this.renderer, right, 0.0, right, bottom);
+        line(this.renderer, right, bottom, 0.0, bottom);
+        line(this.renderer, 0.0, bottom, 0.0, 0.0);
+
+        if this.captured { color(this.renderer, 255, 200, 60, 255); } else { color(this.renderer, 255, 255, 255, 255); }
+
+        line(this.renderer, this.x - PAD_CROSS, this.y, this.x + PAD_CROSS, this.y);
+        line(this.renderer, this.x, this.y - PAD_CROSS, this.x, this.y + PAD_CROSS);
+        color(this.renderer, 200, 204, 216, 255);
+        let state = if this.captured { "mouse captured, F12 releases it" } else { "F12 captures the mouse, Ctrl+] quits" };
+        let buttons = (if (this.buttons & 1) != 0 { "L" } else { "-" }).ToString() + (if (this.buttons & 2) != 0 { "M" } else { "-" }) + (if (this.buttons & 4) != 0 { "R" } else { "-" });
+        let position = "x " + String::FromInteger(this.x as u64) + "  y " + String::FromInteger(this.y as u64) + "  buttons " + buttons;
+        let program = if terminal.tracking == 0 || !terminal.sgr { "the program has not asked for the mouse" } else if terminal.pixels { "the program reads the mouse in pixels" }
+            else { "the program reads the mouse in text cells" };
+        text(this.renderer, 8.0, 8.0, state.ToString().Data());
+        text(this.renderer, 8.0, 20.0, position.Data());
+        text(this.renderer, 8.0, 32.0, program.ToString().Data());
+        unsafe { (this.present as PadAction)(this.renderer); }
+    }
+
+    pub fn Run(&mut this, terminal: &mut Terminal) {
+        let wait = unsafe { this.wait as PadWait };
+        let ticks = unsafe { this.ticks as PadTicks };
+
+        while !terminal.Finished() {
+            let since = (ticks() - this.motion_at) as i32;
+            let timeout = if !this.motion_pending { PAD_FRAME_MS } else if since >= PAD_FRAME_MS { 0 } else { PAD_FRAME_MS - since };
+
+            if wait(this.event.Data(), timeout) {
+                this.Handle(terminal);
+
+                while !terminal.Finished() && wait(this.event.Data(), 0) {
+                    this.Handle(terminal);
+                }
+            }
+
+            this.Flush(terminal, false);
+
+            if ticks() - this.drawn_at >= PAD_FRAME_MS as u64 {
+                this.drawn_at = ticks();
+                this.Draw(terminal);
+            }
+        }
+    }
+}
+
+fn OpenSerial(name: &String, baud: u32) -> *mut void {
+    let path = "\\\\.\\" + name;
+    let port = unsafe { CreateFileA(path.Data(), GENERIC_READ | GENERIC_WRITE, 0, null, OPEN_EXISTING, SERIAL_OVERLAPPED, null) };
+
+    if port == null || port as usize == 0xFFFFFFFFFFFFFFFF {
+        return null;
+    }
+
+    let mut settings = SerialSettings();
+    unsafe { GetCommState(port, &mut settings); }
+    settings.length = 28;
+    settings.baud = baud;
+    settings.flags = SERIAL_BINARY;
+    settings.byte_size = 8;
+    settings.parity = 0;
+    settings.stop_bits = 0;
+    let mut timeouts = SerialTimeouts();
+    timeouts.read_interval = 0xFFFFFFFF;
+    timeouts.read_multiplier = 0xFFFFFFFF;
+    timeouts.read_constant = SERIAL_READ_WAIT;
+
+    if unsafe { SetCommState(port, &mut settings) == 0 || SetCommTimeouts(port, &mut timeouts) == 0 } {
+        unsafe { CloseHandle(port); }
+        return null;
+    }
+
+    port
+}
+
+pub fn SerialTerminal(requested_port: &String, requested_baud: &String, mouse: bool, width: i32, height: i32) -> bool {
+    let name = ChoosePort(requested_port);
+
+    if name.Empty() {
+        return Failed("cannot find a serial port; connect the board or pass --port");
+    }
+
+    let baud = if requested_baud.Empty() { 115200 } else { requested_baud.ToUnsignedInteger().UnwrapOr(0) as u32 };
+
+    if baud == 0 {
+        return Failed("the baud rate '" + requested_baud + "' is not a number");
+    }
+
+    let mut terminal = Terminal();
+    terminal.port = OpenSerial(&name, baud);
+
+    if terminal.port == null {
+        let mut found = String();
+
+        for port in SerialPorts() {
+            if name == "COM" + String::FromInteger(port as u64) {
+                return Failed("cannot open " + name + "; another program may be using it");
+            }
+
+            found += " COM" + String::FromInteger(port as u64);
+        }
+
+        return Failed("there is no " + name + (if found.Empty() { "; no serial port was found".ToString() } else { "; found" + found }));
+    }
+
+    let mut pad = MousePad();
+
+    if mouse && !pad.Open(width, height) {
+        unsafe { CloseHandle(terminal.port); }
+        return Failed(&pad.error);
+    }
+
+    terminal.answer_queries = mouse;
+    (terminal.screen_width, terminal.screen_height) = (width, height);
+
+    terminal.input = unsafe { CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, 3, null, OPEN_EXISTING, 0, null) };
+    let mut input_mode: u32 = 0;
+
+    unsafe {
+        GetConsoleMode(terminal.input, &mut input_mode);
+        SetConsoleMode(terminal.input, CONSOLE_WINDOW_INPUT);
+    }
+
+    terminal.output = GetStdHandle(STD_OUTPUT_HANDLE);
+    let mut output_mode: u32 = 0;
+
+    unsafe {
+        GetConsoleMode(terminal.output, &mut output_mode);
+        SetConsoleMode(terminal.output, output_mode | CONSOLE_PROCESSED_OUTPUT | CONSOLE_VIRTUAL_TERMINAL);
+        SetConsoleOutputCP(CONSOLE_UTF8);
+    }
+
+    WriteLine("veles: connected to " + name + " at " + String::FromInteger(baud as u64) + " baud; press Ctrl+] to quit" + (if mouse { ", F12 in the mouse window captures the mouse" } else { "" }));
+    let mut reader = unsafe { Thread(Terminal::ReadPort as ThreadFunction, &mut terminal) };
+    let mut keyboard = unsafe { Thread(Terminal::ReadKeyboard as ThreadFunction, &mut terminal) };
+
+    if mouse {
+        pad.Run(&mut terminal);
+        terminal.Finish();
+    }
+
+    reader.Join();
+    terminal.Finish();
+    keyboard.Join();
+
+    unsafe {
+        CloseHandle(terminal.port);
+        SetConsoleMode(terminal.input, input_mode);
+        SetConsoleMode(terminal.output, output_mode);
+        CloseHandle(terminal.input);
+    }
+
+    WriteLine("");
+    WriteLine("veles: disconnected from " + name);
+    true
+}

@@ -1,0 +1,30 @@
+module Loops(
+    clk: in clock,
+    data: in u8,
+    limit: in u4,
+    result: out u8,
+    flag: out bool
+) {
+    reg value: u8;
+    reg scalar: u8 = readmemh("Values.hex");
+    reg table: [u8; 4] = readmemh(data);
+    wire partial: u8;
+
+    seq(clk) {
+        for i in 0..limit {
+            value <- data;
+        }
+
+        scalar <- data;
+        table[0] <- data;
+    }
+
+    comb {
+        for i in 0..4 {
+            partial[i] = data[i];
+        }
+    }
+
+    result = value ^ partial;
+    flag = "text" == "text";
+}

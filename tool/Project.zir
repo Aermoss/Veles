@@ -14,17 +14,22 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file", "tool/System.zir", "tool/Config.zir", "tool/Tools.zir" : *]
+use std::file::{AbsolutePath, FileExists};
+use std::io::{WriteErrorLine, WriteLine};
+use std::proc::Command;
+use tool::Config::Config;
+use tool::System::*;
+use tool::Tools::{Board, BoardNames, FindBoard, Tools};
 
-const PROJECT_FILE: *i8 = "veles.toml";
+pub const PROJECT_FILE: &str = "veles.toml";
 
-fn FindProject() -> String {
+pub fn FindProject() -> String {
     let mut folder = CurrentFolder();
 
     while !folder.Empty() {
-        let candidate = Join(folder, PROJECT_FILE.ToString());
-        if FileExists(candidate) { return Slashes(candidate); }
-        let parent = Parent(folder);
+        let candidate = Join(&folder, PROJECT_FILE.ToString());
+        if FileExists(&candidate) { return Slashes(&candidate); }
+        let parent = Parent(&folder);
         if parent == folder { break; }
         folder = parent;
     }
@@ -32,54 +37,44 @@ fn FindProject() -> String {
     String()
 }
 
-fn Failed(message: &String) -> bool {
+pub fn Failed(message: &str) -> bool {
     WriteErrorLine("veles: " + message);
     false
 }
 
-fn Failed(message: *i8) -> bool {
-    Failed(message.ToString())
-}
-
-class Clock {
-    pub name: String,
-    pub mhz: f64 = 0.0;
-
-    Clock(&mut this) {}
+pub class Clock {
+    pub name = String(),
+    pub mhz = 0.0
 }
 
 class FlashImage {
-    pub file: String,
-    pub address: String;
-
-    FlashImage(&mut this) {}
+    pub file = String(),
+    pub address = String()
 }
 
-class Project {
-    pub root: String,
-    pub config: Config,
-    pub name: String,
-    pub top: String,
-    pub module: String,
-    pub output: String,
-    pub build: String,
-    pub constraints: String,
-    pub timing: String,
-    pub backend: String,
-    pub includes: Vector<String>,
-    pub clocks: Vector<Clock>,
-    pub images: Vector<FlashImage>,
-    pub board: Board,
-    pub tools: Tools;
-
-    Project(&mut this) {}
+pub class Project {
+    pub root = String(),
+    pub config = Config(),
+    pub name = String(),
+    pub top = String(),
+    pub module = String(),
+    pub output = String(),
+    pub build = String(),
+    pub constraints = String(),
+    pub timing = String(),
+    pub backend = String(),
+    pub includes = Vector<String>(),
+    pub clocks = Vector<Clock>(),
+    pub images = Vector<FlashImage>(),
+    pub board = Board(),
+    pub tools = Tools();
 
     pub fn Path(&this, path: &String) -> String {
         if path.Empty() { return String(); }
-        if IsAbsolute(path) { Slashes(path) } else { Slashes(Join(this.root, path)) }
+        if IsAbsolute(path) { Slashes(path) } else { Slashes(Join(&this.root, path)) }
     }
 
-    pub fn Paths(&this, section: &String, key: *i8) -> Vector<String> {
+    pub fn Paths(&this, section: &String, key: &str) -> Vector<String> {
         let mut paths = Vector<String>();
 
         for path in this.config.List(section, key) {
@@ -91,82 +86,88 @@ class Project {
 
     pub fn Relative(&this, path: &String) -> String {
         let prefix = this.root + "/";
-        if path.StartsWith(prefix) { path.SubString(prefix.Length()) } else { String(path) }
+        if path.StartsWith(&prefix) { path.SubString(prefix.Length()) } else { path.Copy() }
     }
 
     pub fn Load(&mut this, file: &String) -> bool {
         let absolute = match AbsolutePath(file) {
-            Result<String, IOError>::Ok(path) => Slashes(path),
-            Result<String, IOError>::Err(_) => Slashes(file)
+            Ok(path) => Slashes(path.Text()),
+            Err(_) => Slashes(file)
         };
 
-        this.root = Parent(absolute);
+        this.root = Parent(&absolute);
 
-        if !this.config.Parse(ReadText(absolute)) {
+        if !this.config.Parse(ReadText(&absolute)) {
             return Failed(PROJECT_FILE.ToString() + ": " + this.config.error);
         }
 
         let project = "project".ToString();
         let board = "board".ToString();
-        this.name = this.config.Get(project, "name");
-        if this.name.Empty() { this.name = FileName(this.root); }
-        let top = this.config.Get(project, "top");
+        this.name = this.config.Get(&project, "name");
+        if this.name.Empty() { this.name = FileName(&this.root); }
+        let top = this.config.Get(&project, "top");
         this.top = this.Path(if top.Empty() { "src/Top.vel".ToString() } else { top });
 
-        if !FileExists(this.top) {
-            return Failed("cannot find the top file " + this.Relative(this.top) + "; set 'top' under [project]");
+        if !FileExists(&this.top) {
+            return Failed("cannot find the top file " + this.Relative(&this.top) + "; set 'top' under [project]");
         }
 
-        this.module = this.config.Get(project, "module");
-        if this.module.Empty() { this.module = Stem(this.top); }
-        let build = this.config.Get(project, "build");
+        this.module = this.config.Get(&project, "module");
+        if this.module.Empty() { this.module = Stem(&this.top); }
+        let build = this.config.Get(&project, "build");
         this.build = this.Path(if build.Empty() { "build".ToString() } else { build });
-        let output = this.config.Get(project, "output");
-        this.output = if output.Empty() { Join(this.build, this.name + ".sv") } else { this.Path(output) };
-        this.includes = this.Paths(project, "include");
-        this.backend = this.config.Get(project, "backend");
+        let output = this.config.Get(&project, "output");
+        this.output = if output.Empty() { Join(&this.build, this.name + ".sv") } else { this.Path(&output) };
+        this.includes = this.Paths(&project, "include");
+        this.backend = this.config.Get(&project, "backend");
 
-        let board_name = this.config.Get(board, "name");
+        let board_name = this.config.Get(&board, "name");
 
         if !board_name.Empty() {
-            match FindBoard(board_name) {
-                Option<Board>::Some(known) => { this.board = known; },
-                Option<Board>::None => {
+            match FindBoard(&board_name) {
+                Some(known) => { this.board = known; },
+                None => {
                     this.board.name = board_name;
                 }
             }
         }
 
-        let device = this.config.Get(board, "device");
+        let device = this.config.Get(&board, "device");
         if !device.Empty() { this.board.device = device; }
-        let part = this.config.Get(board, "part");
+        let part = this.config.Get(&board, "part");
         if !part.Empty() { this.board.part = part; }
-        let family = this.config.Get(board, "family");
+        let family = this.config.Get(&board, "family");
         if !family.Empty() { this.board.family = family; }
-        let synthesis = this.config.Get(board, "synthesis");
+        let synthesis = this.config.Get(&board, "synthesis");
         if !synthesis.Empty() { this.board.synthesis = synthesis; }
-        let loader = this.config.Get(board, "loader");
+        let loader = this.config.Get(&board, "loader");
         if !loader.Empty() { this.board.loader = loader; }
-        let cable = this.config.Get(board, "cable");
+        let cable = this.config.Get(&board, "cable");
         if !cable.Empty() { this.board.cable = cable; }
-        let flash_operation = this.config.Get(board, "flash_operation");
+        let flash_operation = this.config.Get(&board, "flash_operation");
         if !flash_operation.Empty() { this.board.flash_operation = flash_operation; }
-        let image_operation = this.config.Get(board, "image_operation");
+        let image_operation = this.config.Get(&board, "image_operation");
         if !image_operation.Empty() { this.board.image_operation = image_operation; }
-        let frequency = this.config.Get(board, "frequency");
+        let frequency = this.config.Get(&board, "frequency");
         if !frequency.Empty() { this.board.frequency = frequency; }
-        this.constraints = this.Path(this.config.Get(board, "constraints"));
-        this.timing = this.Path(this.config.Get(board, "timing"));
+        let port = this.config.Get(&board, "port");
+        if !port.Empty() { this.board.port = port; }
+        let baud = this.config.Get(&board, "baud");
+        if !baud.Empty() { this.board.baud = baud; }
+        let screen = this.config.Get(&board, "screen");
+        if !screen.Empty() { this.board.screen = screen; }
+        this.constraints = this.Path(this.config.Get(&board, "constraints"));
+        this.timing = this.Path(this.config.Get(&board, "timing"));
 
         let clocks = "clocks".ToString();
 
-        for key in this.config.Keys(clocks) {
+        for key in this.config.Keys(&clocks) {
             let mut clock = Clock();
-            clock.name = key;
+            clock.name = key.Copy();
 
-            match this.config.Get(clocks, key.Data()).ToFloat() {
-                Option<f64>::Some(mhz) => { clock.mhz = mhz; },
-                Option<f64>::None => {
+            match this.config.Get(&clocks, &key).ToFloat() {
+                Some(mhz) => { clock.mhz = mhz; },
+                None => {
                     return Failed("the frequency of clock '" + key + "' is not a number");
                 }
             }
@@ -182,7 +183,7 @@ class Project {
             this.images.PushBack(image);
         }
 
-        this.tools.Find(this.config);
+        this.tools.Find(&this.config);
         true
     }
 
@@ -191,7 +192,7 @@ class Project {
             return Failed("no board is set; add [board] with name = \"" + BoardNames() + "\" or give device, part, family and synthesis");
         }
 
-        if this.constraints.Empty() || !FileExists(this.constraints) {
+        if this.constraints.Empty() || !FileExists(&this.constraints) {
             return Failed("cannot find the constraints file; set 'constraints' under [board]");
         }
 
@@ -201,43 +202,38 @@ class Project {
     pub fn Prepare(&this) -> bool {
         for command in this.config.List("project".ToString(), "before") {
             WriteLine("veles: running " + command);
-            let previous = CurrentFolder();
-            EnterFolder(this.root);
-            let line = Quote(command);
-            let code = system(line.Data());
-            EnterFolder(previous);
-            if code != 0 { return Failed("'" + command + "' failed"); }
+            if RunShell(command, &this.root) != 0 { return Failed("'" + command + "' failed"); }
         }
 
         true
     }
 
+    fn Compiler(&this) -> Command {
+        let mut command = Command(&this.tools.velesc);
+        command.Argument(&this.top);
+        for include in this.includes { command.Argument("-I" + include); }
+        command
+    }
+
     pub fn Compile(&this) -> bool {
         if this.tools.velesc.Empty() { return Failed("cannot find velesc.exe next to veles.exe or in PATH"); }
         if !this.Prepare() { return false; }
-        MakeFolders(Parent(this.output));
-        let mut arguments = Quote(this.top) + " -o " + Quote(this.output);
-
-        for include in this.includes {
-            arguments += " -I" + Quote(include);
-        }
-
-        WriteLine("veles: compiling " + this.Relative(this.top));
-        Run(this.tools.velesc, arguments, String()) == 0
+        MakeFolders(Parent(&this.output));
+        let mut command = this.Compiler();
+        command.Argument("-o");
+        command.Argument(&this.output);
+        WriteLine("veles: compiling " + this.Relative(&this.top));
+        Run(&command) == 0
     }
 
     pub fn Check(&this) -> bool {
         if this.tools.velesc.Empty() { return Failed("cannot find velesc.exe next to veles.exe or in PATH"); }
-        let mut arguments = Quote(this.top) + " -fsyntax-only";
-
-        for include in this.includes {
-            arguments += " -I" + Quote(include);
-        }
-
-        Run(this.tools.velesc, arguments, String()) == 0
+        let mut command = this.Compiler();
+        command.Argument("-fsyntax-only");
+        Run(&command) == 0
     }
 
     pub fn Bitstream(&this) -> String {
-        Join(this.build, this.name + ".fs")
+        Join(&this.build, this.name + ".fs")
     }
 }

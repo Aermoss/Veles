@@ -1,0 +1,5 @@
+module Latch(sel: in bool, a: in u8, y: out u8) {
+    comb {
+        if sel { y = a; }
+    }
+}

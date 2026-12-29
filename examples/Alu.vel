@@ -1,0 +1,107 @@
+enum AluOp: u4 {
+    Add, Sub, Mul, Mulh, Mulhsu, Mulhu, Div, Divu,
+    Rem, Remu, And, Or, Xor, Sll, Srl, Sra
+}
+
+module Alu(
+    clk: in clock,
+    rst: in reset,
+    left: in u32,
+    right: in u32,
+    alu_op: in AluOp,
+    start: in bool,
+    result: out u32,
+    ready: out bool
+) {
+    let is_mul_op = alu_op == AluOp::Mul || alu_op == AluOp::Mulh || alu_op == AluOp::Mulhsu || alu_op == AluOp::Mulhu;
+    reg mul_left: u32 = 0;
+    reg mul_right: u32 = 0;
+
+    seq {
+        if start && is_mul_op {
+            mul_left <- left;
+            mul_right <- right;
+        }
+    }
+
+    let ss_prod = (mul_left as i32 as i64) * (mul_right as i32 as i64);
+    let su_prod = (mul_left as i32 as i64) * (mul_right as i64);
+    let uu_prod = (mul_left as u64) * (mul_right as u64);
+
+    let is_div_op = alu_op == AluOp::Div || alu_op == AluOp::Divu || alu_op == AluOp::Rem || alu_op == AluOp::Remu;
+    let signed_div = alu_op == AluOp::Div || alu_op == AluOp::Rem;
+    let div_dividend = if signed_div && left[31] { -left } else { left };
+    let div_divisor = if signed_div && right[31] { -right } else { right };
+
+    reg count: u6 = 0;
+    reg q: u32 = 0;
+    reg r: u32 = 0;
+    reg d: u32 = 0;
+    reg busy: bool = false;
+
+    let sub_res = cat(false, r[30:0], q[31]) - cat(false, d);
+
+    seq {
+        if start && is_div_op && !busy {
+            count <- 32;
+            q <- div_dividend;
+            r <- 0;
+            d <- div_divisor;
+            busy <- true;
+        } else if busy {
+            if count > 0 {
+                count <- count - 1;
+
+                if sub_res[32] {
+                    r <- cat(r[30:0], q[31]);
+                    q <- cat(q[30:0], false);
+                } else {
+                    r <- sub_res[31:0];
+                    q <- cat(q[30:0], true);
+                }
+            } else {
+                busy <- false;
+            }
+        }
+    }
+
+    reg div_sign_q: bool = false;
+    reg div_sign_r: bool = false;
+    reg div_orig_dividend: u32 = 0;
+    reg div_orig_divisor: u32 = 0;
+
+    seq {
+        if start && is_div_op {
+            div_sign_q <- alu_op == AluOp::Div && (left[31] ^ right[31]) && right != 0;
+            div_sign_r <- alu_op == AluOp::Rem && left[31] && right != 0;
+            div_orig_dividend <- left;
+            div_orig_divisor <- right;
+        }
+    }
+
+    let final_quotient = if div_orig_divisor == 0 { 0xFFFF_FFFF } else if div_sign_q { -q } else { q };
+    let final_remainder = if div_orig_divisor == 0 { div_orig_dividend } else if div_sign_r { -r } else { r };
+
+    ready = if is_div_op { !busy && count == 0 && !start } else { !start };
+
+    comb {
+        result = 0;
+
+        match alu_op {
+            AluOp::Add => result = left + right,
+            AluOp::Sub => result = left - right,
+            AluOp::Mul => result = ss_prod[31:0],
+            AluOp::Mulh => result = ss_prod[63:32],
+            AluOp::Mulhsu => result = su_prod[63:32],
+            AluOp::Mulhu => result = uu_prod[63:32],
+            AluOp::Div | AluOp::Divu => result = final_quotient,
+            AluOp::Rem | AluOp::Remu => result = final_remainder,
+            AluOp::And => result = left & right,
+            AluOp::Or => result = left | right,
+            AluOp::Xor => result = left ^ right,
+            AluOp::Sll => result = left << right[4:0],
+            AluOp::Srl => result = left >> right[4:0],
+            AluOp::Sra => result = ((left as i32) >> right[4:0]) as u32
+        }
+    }
+}

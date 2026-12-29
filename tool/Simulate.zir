@@ -14,21 +14,22 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file", "tool/System.zir", "tool/Project.zir" : *]
+use std::io::{WriteErrorLine, WriteLine};
+use std::proc::Command;
+use tool::Project::{Failed, PROJECT_FILE, Project};
+use tool::System::*;
 
 class Test {
-    pub name: String,
-    pub top: String,
-    pub expect: String,
-    pub wave: String,
-    pub wave_from: String,
-    pub simulator: String,
-    pub bench: Vector<String>,
-    pub library: Vector<String>,
-    pub args: Vector<String>,
-    pub after: Vector<String>;
-
-    Test(&mut this) {}
+    pub name = String(),
+    pub top = String(),
+    pub expect = String(),
+    pub wave = String(),
+    pub wave_from = String(),
+    pub simulator = String(),
+    pub bench = Vector<String>(),
+    pub library = Vector<String>(),
+    pub args = Vector<String>(),
+    pub after = Vector<String>()
 }
 
 fn Tests(project: &Project) -> Vector<Test> {
@@ -38,26 +39,26 @@ fn Tests(project: &Project) -> Vector<Test> {
     for section in project.config.Tables("test") {
         let mut test = Test();
         let own = project.Paths(section, "bench");
-        test.bench = project.Paths(common, "bench");
-        let stem = if !own.Empty() { Stem(own[0]) } else if !test.bench.Empty() { Stem(test.bench[0]) } else { String() };
-        for path in own { test.bench.PushBack(path); }
-        test.library = project.Paths(common, "library");
-        for path in project.Paths(section, "library") { test.library.PushBack(path); }
+        test.bench = project.Paths(&common, "bench");
+        let stem = if !own.Empty() { Stem(&own[0]) } else if !test.bench.Empty() { Stem(&test.bench[0]) } else { String() };
+        for path in own { test.bench.PushBack(path.Copy()); }
+        test.library = project.Paths(&common, "library");
+        for path in project.Paths(section, "library") { test.library.PushBack(path.Copy()); }
         test.name = project.config.Get(section, "name");
-        if test.name.Empty() { test.name = String(stem); }
+        if test.name.Empty() { test.name = stem.Copy(); }
         test.top = project.config.Get(section, "top");
-        if test.top.Empty() { test.top = project.config.Get(common, "top"); }
-        if test.top.Empty() { test.top = String(stem); }
+        if test.top.Empty() { test.top = project.config.Get(&common, "top"); }
+        if test.top.Empty() { test.top = stem.Copy(); }
         test.expect = project.config.Get(section, "expect");
         if test.expect.Empty() { test.expect = "PASS".ToString(); }
-        test.args = project.config.List(common, "args");
-        for argument in project.config.List(section, "args") { test.args.PushBack(argument); }
+        test.args = project.config.List(&common, "args");
+        for argument in project.config.List(section, "args") { test.args.PushBack(argument.Copy()); }
         test.after = project.config.List(section, "after");
         test.wave = project.config.Get(section, "wave");
-        if test.wave.Empty() { test.wave = String(test.top); }
+        if test.wave.Empty() { test.wave = test.top.Copy(); }
         test.wave_from = project.config.Get(section, "wave_from_us");
         test.simulator = project.config.Get(section, "simulator");
-        if test.simulator.Empty() { test.simulator = project.config.Get(common, "simulator"); }
+        if test.simulator.Empty() { test.simulator = project.config.Get(&common, "simulator"); }
         if test.simulator.Empty() { test.simulator = project.config.Get("project".ToString(), "simulator"); }
         if test.simulator.Empty() { test.simulator = "iverilog".ToString(); }
         tests.PushBack(test);
@@ -69,7 +70,7 @@ fn Tests(project: &Project) -> Vector<Test> {
 const NOT_BUILT: i32 = -1000;
 
 fn WaveFile(project: &Project, test: &Test) -> String {
-    Join(Join(project.build, "sim".ToString()), test.name + (if test.simulator == "verilator" { ".vcd" } else { ".fst" }))
+    Join(Join(&project.build, "sim".ToString()), test.name + (if test.simulator == "verilator" { ".vcd" } else { ".fst" }))
 }
 
 fn DumpText(test: &Test, wave_file: &String, scope: &String) -> String {
@@ -82,89 +83,92 @@ fn DumpText(test: &Test, wave_file: &String, scope: &String) -> String {
     text
 }
 
-fn Arguments(test: &Test) -> String {
-    let mut arguments = String();
-
-    for argument in test.args {
-        arguments += " " + Quote(argument);
-    }
-
-    arguments
+fn RunProgram(project: &Project, test: &Test, command: &mut Command, log: &String) -> i32 {
+    command.Arguments(&test.args);
+    command.Folder(&project.root);
+    RunLogged(command, log)
 }
 
-fn RunProgram(project: &Project, program: &String, arguments: &String, log: &String) -> i32 {
-    let previous = CurrentFolder();
-    EnterFolder(project.root);
-    let code = Run(program, arguments, log);
-    EnterFolder(previous);
-    code
-}
-
-fn RunIcarus(project: &Project, test: &Test, wave: bool, files: &String, folder: &String, wave_file: &String, log: &String) -> i32 {
+fn RunIcarus(project: &Project, test: &Test, wave: bool, files: &Vector<String>, folder: &String, wave_file: &String, log: &String) -> i32 {
     if project.tools.iverilog.Empty() || project.tools.vvp.Empty() {
         Failed("cannot find iverilog and vvp; install the OSS CAD Suite or Icarus Verilog");
         return NOT_BUILT;
     }
 
-    let mut sources = String(files);
-    let mut roots = " -s " + test.top;
+    let mut compiler = Command(&project.tools.iverilog);
+    let mut sources = files.Copy();
+    for option in ["-g2012", "-s", &test.top] { compiler.Argument(*option); }
 
     if wave {
         let path = Join(folder, "VelesWave.sv".ToString());
-        let module = "`timescale 1ns / 1ps\n\nmodule VelesWave;\n    initial begin\n" + DumpText(test, wave_file, test.wave) + "    end\nendmodule\n";
-        if !WriteText(path, module) { return NOT_BUILT; }
-        sources += " " + Quote(path);
-        roots += " -s VelesWave";
+        let module = "`timescale 1ns / 1ps\n\nmodule VelesWave;\n    initial begin\n" + DumpText(test, wave_file, &test.wave) + "    end\nendmodule\n";
+        if !WriteText(&path, &module) { return NOT_BUILT; }
+        sources.PushBack(path);
+        compiler.Argument("-s");
+        compiler.Argument("VelesWave");
     }
 
     let image = Join(folder, test.name + ".vvp");
     let compile_log = Join(folder, test.name + ".compile.log");
+    compiler.Argument("-o");
+    compiler.Argument(&image);
+    compiler.Arguments(&sources);
 
-    if Run(project.tools.iverilog, "-g2012" + roots + " -o " + Quote(image) + " " + sources, compile_log) != 0 {
+    if RunLogged(&mut compiler, &compile_log) != 0 {
         WriteLine("FAIL " + test.name + " (does not compile)");
-        ShowTail(compile_log, 12);
+        ShowTail(&compile_log, 12);
         return NOT_BUILT;
     }
 
-    RunProgram(project, project.tools.vvp, "-n " + Quote(image) + (if wave { " -fst" } else { "" }) + Arguments(test), log)
+    let mut simulator = Command(&project.tools.vvp);
+    simulator.Argument("-n");
+    simulator.Argument(&image);
+    if wave { simulator.Argument("-fst"); }
+    RunProgram(project, test, &mut simulator, log)
 }
 
-fn RunVerilator(project: &Project, test: &Test, wave: bool, files: &String, folder: &String, wave_file: &String, log: &String) -> i32 {
+fn RunVerilator(project: &Project, test: &Test, wave: bool, files: &Vector<String>, folder: &String, wave_file: &String, log: &String) -> i32 {
     if !project.tools.HasVerilator() {
         Failed("cannot find Verilator (verilator_bin.exe in the OSS CAD Suite) and the MSYS2 UCRT64 C++ tools (g++, mingw32-make and sh in C:/msys64)");
         return NOT_BUILT;
     }
 
-    let mut sources = String(files);
-    let mut top = String(test.top);
-    let mut options = String();
+    let mut sources = files.Copy();
+    let mut top = test.top.Copy();
 
     if wave {
-        let scope = if test.wave == test.top { "test".ToString() } else if test.wave.StartsWith(test.top + ".") { "test" + test.wave.SubString(test.top.Length()) } else { String(test.wave) };
+        let scope = if test.wave == test.top { "test".ToString() } else if test.wave.StartsWith(test.top + ".") { "test" + test.wave.SubString(test.top.Length()) } else { test.wave.Copy() };
         let path = Join(folder, test.name + ".top.sv");
-        let module = "`timescale 1ns / 1ps\n\nmodule VelesTop;\n    " + test.top + " test();\n\n    initial begin\n" + DumpText(test, wave_file, scope) + "    end\nendmodule\n";
-        if !WriteText(path, module) { return NOT_BUILT; }
-        sources += " " + Quote(path);
+        let module = "`timescale 1ns / 1ps\n\nmodule VelesTop;\n    " + test.top + " test();\n\n    initial begin\n" + DumpText(test, wave_file, &scope) + "    end\nendmodule\n";
+        if !WriteText(&path, &module) { return NOT_BUILT; }
+        sources.PushBack(path);
         top = "VelesTop".ToString();
-        options = " --trace".ToString();
     }
 
     let model = Join(folder, test.name + (if wave { ".wave" } else { ".model" }));
     let build_log = Join(folder, test.name + ".build.log");
     WriteLine("veles: building " + test.name + " with Verilator");
     project.tools.UseVerilator(true);
-    let built = Run(project.tools.verilator, "--binary --timing -j 0 -Wno-fatal -Wno-lint -Wno-style -Wno-MODDUP --x-initial 0 --x-assign 0 -CFLAGS -std=gnu++17 -MAKEFLAGS OPT_FAST=-O3 -MAKEFLAGS OPT_GLOBAL=-O2" + options +
-        " --top-module " + top + " --Mdir " + Quote(model) + " -o " + test.name + ".exe " + sources, build_log);
+    let mut verilator = Command(&project.tools.verilator);
 
-    if built != 0 {
+    for option in ["--binary", "--timing", "-j", "0", "-Wno-fatal", "-Wno-lint", "-Wno-style", "-Wno-MODDUP", "--x-initial", "0", "--x-assign", "0",
+        "-CFLAGS", "-std=gnu++17", "-MAKEFLAGS", "OPT_FAST=-O3", "-MAKEFLAGS", "OPT_GLOBAL=-O2"] {
+        verilator.Argument(*option);
+    }
+
+    if wave { verilator.Argument("--trace"); }
+    for option in ["--top-module", &top, "--Mdir", &model, "-o", &(test.name + ".exe")] { verilator.Argument(*option); }
+    verilator.Arguments(&sources);
+
+    if RunLogged(&mut verilator, &build_log) != 0 {
         project.tools.UseVerilator(false);
         WriteLine("FAIL " + test.name + " (does not build)");
-        ShowMatches(build_log, "%Error", 10);
-        ShowTail(build_log, 6);
+        ShowMatches(&build_log, "%Error", 10);
+        ShowTail(&build_log, 6);
         return NOT_BUILT;
     }
 
-    let code = RunProgram(project, Join(model, test.name + ".exe"), Arguments(test), log);
+    let code = RunProgram(project, test, &mut Command(Join(&model, test.name + ".exe")), log);
     project.tools.UseVerilator(false);
     code
 }
@@ -172,63 +176,57 @@ fn RunVerilator(project: &Project, test: &Test, wave: bool, files: &String, fold
 fn Simulation(project: &Project, test: &Test, wave: bool) -> bool {
     if test.bench.Empty() { return Failed("test '" + test.name + "' has no 'bench' files"); }
 
-    if !(test.simulator == "iverilog") && !(test.simulator == "verilator") {
+    if test.simulator != "iverilog" && test.simulator != "verilator" {
         return Failed("test '" + test.name + "' asks for the unknown simulator '" + test.simulator + "'; use iverilog or verilator");
     }
 
-    let folder = Join(project.build, "sim".ToString());
-    MakeFolders(folder);
-    let mut files = String();
+    let folder = Join(&project.build, "sim".ToString());
+    MakeFolders(&folder);
+    let mut files = Vector<String>();
 
     for file in test.library {
-        files += (if test.simulator == "verilator" { "-v " } else { "-l " }) + Quote(file) + " ";
+        files.PushBack((if test.simulator == "verilator" { "-v" } else { "-l" }).ToString());
+        files.PushBack(file.Copy());
     }
 
-    files += Quote(project.output);
-
-    for file in test.bench {
-        files += " " + Quote(file);
-    }
+    files.PushBack(project.output.Copy());
+    files += test.bench.Copy();
 
     let wave_file = WaveFile(project, test);
-    let log = Join(folder, test.name + ".log");
-    let code = if test.simulator == "verilator" { RunVerilator(project, test, wave, files, folder, wave_file, log) } else { RunIcarus(project, test, wave, files, folder, wave_file, log) };
+    let log = Join(&folder, test.name + ".log");
+    let code = if test.simulator == "verilator" { RunVerilator(project, test, wave, &files, &folder, &wave_file, &log) } else { RunIcarus(project, test, wave, &files, &folder, &wave_file, &log) };
     if code == NOT_BUILT { return false; }
 
-    if code != 0 || !ReadText(log).Contains(test.expect) {
+    if code != 0 || !ReadText(&log).Contains(&test.expect) {
         WriteLine("FAIL " + test.name + (if code != 0 { " (exit code " + String::FromInteger(code as i64) + ")" } else { " ('" + test.expect + "' was not printed)" }));
-        ShowTail(log, 12);
+        ShowTail(&log, 12);
         return false;
     }
 
     for command in test.after {
-        let previous_folder = CurrentFolder();
-        EnterFolder(project.root);
-        let line = Quote(command + " >> " + Quote(Native(log)) + " 2>&1");
-        let result = system(line.Data());
-        EnterFolder(previous_folder);
+        let result = RunShell(command + " >> \"" + Native(&log) + "\" 2>&1", &project.root);
 
         if result != 0 {
             WriteLine("FAIL " + test.name + " ('" + command + "' exited with " + String::FromInteger(result as i64) + ")");
-            ShowTail(log, 12);
+            ShowTail(&log, 12);
             return false;
         }
     }
 
     WriteLine("PASS " + test.name);
-    if wave { WriteLine("veles: wrote " + project.Relative(wave_file)); }
+    if wave { WriteLine("veles: wrote " + project.Relative(&wave_file)); }
     true
 }
 
-fn RunTests(project: &Project, names: &Vector<String>) -> bool {
+pub fn RunTests(project: &Project, names: &Vector<String>) -> bool {
     let tests = Tests(project);
-    if tests.Empty() { return Failed("there are no tests; add [[test]] sections to ".ToString() + PROJECT_FILE); }
+    if tests.Empty() { return Failed("there are no tests; add [[test]] sections to " + PROJECT_FILE); }
     if !project.Compile() { return false; }
     let (mut passed, mut failed): (usize, usize) = (0, 0);
     project.tools.UseSuite(true);
 
     for test in tests {
-        if !names.Empty() && !names.Contains(test.name) { continue; }
+        if !names.Empty() && !names.Contains(&test.name) { continue; }
         if Simulation(project, test, false) { passed += 1; } else { failed += 1; }
     }
 
@@ -239,23 +237,23 @@ fn RunTests(project: &Project, names: &Vector<String>) -> bool {
     failed == 0
 }
 
-fn Simulate(project: &Project, name: &String, open: bool) -> bool {
+pub fn Simulate(project: &Project, name: &String, open: bool) -> bool {
     let tests = Tests(project);
-    if tests.Empty() { return Failed("there are no tests; add [[test]] sections to ".ToString() + PROJECT_FILE); }
+    if tests.Empty() { return Failed("there are no tests; add [[test]] sections to " + PROJECT_FILE); }
 
     for test in tests {
-        if !name.Empty() && !(test.name == name) { continue; }
+        if !name.Empty() && test.name != name { continue; }
         if !project.Compile() { return false; }
         project.tools.UseSuite(true);
         let simulated = Simulation(project, test, true);
 
         if simulated && open {
-            let wave_file = Quote(WaveFile(project, test));
+            let viewer = if project.tools.surfer.Empty() { &project.tools.gtkwave } else { &project.tools.surfer };
 
-            if !project.tools.surfer.Empty() {
-                Launch(project.tools.surfer, wave_file);
-            } else if !project.tools.gtkwave.Empty() {
-                Launch(project.tools.gtkwave, wave_file);
+            if !viewer.Empty() {
+                let mut command = Command(viewer);
+                command.Argument(WaveFile(project, test));
+                if let Err(error) = command.Start() { WriteErrorLine("veles: cannot start " + viewer + ": " + error.ToString()); }
             } else {
                 WriteLine("veles: neither Surfer nor GTKWave was found, open the file with a waveform viewer");
             }

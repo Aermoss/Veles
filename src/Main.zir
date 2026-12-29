@@ -14,8 +14,17 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file", "std/arena", "std/opt", "src/Logger.zir", "src/Source.zir",
-    "src/Lexer.zir", "src/Parser.zir", "src/Checker.zir", "src/Emitter.zir" : *]
+use std::arena::Arena;
+use std::file::{AbsolutePath, File, FileExists};
+use std::io::WriteLine;
+use std::path::Path;
+use src::AST::ASTFile;
+use src::Checker::Checker;
+use src::Emitter::Emitter;
+use src::Lexer::Lexer;
+use src::Logger::{LogSeverity, Logger};
+use src::Parser::Parser;
+use src::Source::Sources;
 
 fn PrintVersion(executable: String) {
     WriteLine("Veles 0.1.0 (" + executable + ")");
@@ -37,74 +46,74 @@ fn PrintUsage(executable: String) {
 }
 
 class Driver {
-    arena: *mut Arena = null,
-    pub include_dirs: Vector<String>,
-    pub files: Vector<*mut ASTFile>,
-    loaded: Vector<String>,
-    override_key: String,
-    override_path: String;
+    arena: &mut Arena,
+    pub include_dirs = Vector<String>(),
+    pub files = Vector<&mut ASTFile>(),
+    loaded = Vector<String>(),
+    override_key = String(),
+    override_path = String();
 
-    Driver(&mut this, arena: *mut Arena) {
+    Driver(&mut this, arena: &mut Arena) {
         this.arena = arena;
     }
 
     fn Key(&this, path: &String) -> String {
         let absolute = match AbsolutePath(path) {
-            Result<String, IOError>::Ok(absolute) => absolute,
-            Result<String, IOError>::Err(_) => String(path)
+            Ok(absolute) => absolute.ToString(),
+            Err(_) => path.Copy()
         };
 
         absolute.Replace("/", "\\").ToLower()
     }
 
     pub fn Override(&mut this, path: &String, contents: &String) {
-        (this.override_key, this.override_path) = (this.Key(path), contents);
+        (this.override_key, this.override_path) = (this.Key(path), contents.Copy());
     }
 
     fn Resolve(&this, include: &String, directory: &String) -> Option<String> {
-        let local = JoinPath(directory, include);
-        if FileExists(local) { return Option<String>::Some(local); }
+        let local = Path(directory).Join(include);
+        if FileExists(&local) { return Some(local.ToString()); }
 
         for dir in this.include_dirs {
-            let candidate = JoinPath(dir, include);
-            if FileExists(candidate) { return Option<String>::Some(candidate); }
+            let candidate = Path(dir).Join(include);
+            if FileExists(&candidate) { return Some(candidate.ToString()); }
         }
 
-        Option<String>::None
+        None
     }
 
     pub fn Load(&mut this, path: &String) -> bool {
         let key = this.Key(path);
-        if this.loaded.Contains(key) { return true; }
-        this.loaded.PushBack(key);
+        if this.loaded.Contains(&key) { return true; }
+        this.loaded.PushBack(key.Copy());
 
-        let source = if !this.override_path.Empty() && key == this.override_key { this.override_path } else { String(path) };
+        let source = if !this.override_path.Empty() && key == this.override_key { this.override_path.Copy() } else { path.Copy() };
 
-        let text = match File::ReadText(source) {
-            Result<String, IOError>::Ok(text) => text,
-            Result<String, IOError>::Err(error) => {
+        let text = match File::ReadText(&source) {
+            Ok(text) => text,
+            Err(error) => {
                 Logger::Log("Failed to read file '" + source + "': " + error.ToString() + ".", LogSeverity::Error);
                 return false;
             }
         };
 
-        let id = Sources()->Add(path, text);
+        let id = Sources().Add(path, &text);
         let mut lexer = Lexer(id);
         let mut parser = Parser(&mut lexer, this.arena);
         let file = parser.Parse(path);
         this.files.PushBack(file);
-        let (directory, _) = SplitPath(path);
+        let directory = Path(path).Parent().ToString();
         let mut success = true;
 
-        for i in 0..file->includes.Length() {
-            let include = file->includes[i];
+        for i in 0..file.includes.Length() {
+            let include = file.includes[i].Copy();
 
-            match this.Resolve(include, directory) {
-                Option<String>::Some(resolved) => {
-                    if !this.Load(resolved) { success = false; }
+            match this.Resolve(&include, &directory) {
+                Some(resolved) => {
+                    if !this.Load(&resolved) { success = false; }
                 },
-                Option<String>::None => {
-                    Logger::Log("Cannot find included file '" + include + "'.", file->include_spans[i], LogSeverity::Error);
+                None => {
+                    Logger::Log("Cannot find included file '" + include + "'.", file.include_spans[i], LogSeverity::Error);
                     success = false;
                 }
             }
@@ -114,75 +123,82 @@ class Driver {
     }
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
-    let (_, executable) = SplitPath(args[0]);
-    let mut logger = Logger(executable);
+fn Main(args: Vector<String>) -> i32 {
+    let executable = Path(&args[0]).FileName();
+    let mut _logger = Logger(&executable);
 
     if args.Length() < 2 {
         PrintUsage(executable);
         return 1;
     }
 
-    let mut input: String;
-    let mut output: String;
-    let mut contents: String;
+    let mut input = String();
+    let mut output = String();
+    let mut contents = String();
     let mut syntax_only = false;
     let mut include_dirs = Vector<String>();
     let mut i: usize = 1;
 
     while i < args.Length() {
-        let arg = args[i];
+        let arg = args[i].Copy();
 
-        if arg == "--help" || arg == "-h" {
-            PrintUsage(executable);
-            return 0;
-        } else if arg == "--version" {
-            PrintVersion(executable);
-            return 0;
-        } else if arg == "-fsyntax-only" || arg == "-check" {
-            syntax_only = true;
-        } else if arg == "--contents" {
-            i += 1;
-
-            if i < args.Length() {
-                contents = args[i];
-            } else {
-                Logger::Log("Missing argument to '--contents'.", LogSeverity::Error);
-                return 1;
-            }
-        } else if arg == "-o" {
-            i += 1;
-
-            if i < args.Length() {
-                output = args[i];
-            } else {
-                Logger::Log("Missing argument to '-o'.", LogSeverity::Error);
-                return 1;
-            }
-        } else if arg.StartsWith("-I") {
-            if arg.Length() > 2 {
-                include_dirs.PushBack(arg.SubString(2));
-            } else {
+        match arg {
+            "--help" | "-h" => {
+                PrintUsage(executable);
+                return 0;
+            },
+            "--version" => {
+                PrintVersion(executable);
+                return 0;
+            },
+            "-fsyntax-only" | "-check" => { syntax_only = true; },
+            "--contents" => {
                 i += 1;
 
                 if i < args.Length() {
-                    include_dirs.PushBack(args[i]);
+                    contents = args[i].Copy();
                 } else {
-                    Logger::Log("Missing argument to '-I'.", LogSeverity::Error);
+                    Logger::Log("Missing argument to '--contents'.", LogSeverity::Error);
                     return 1;
                 }
-            }
-        } else if arg.StartsWith("-") {
-            Logger::Log("Unknown option '" + arg + "'.", LogSeverity::Error);
-            return 1;
-        } else if !input.Empty() {
-            Logger::Log("Already specified an input file.", LogSeverity::Error);
-            return 1;
-        } else if !FileExists(arg) {
-            Logger::Log("Cannot find '" + arg + "'.", LogSeverity::Error);
-            return 1;
-        } else {
-            input = arg;
+            },
+            "-o" => {
+                i += 1;
+
+                if i < args.Length() {
+                    output = args[i].Copy();
+                } else {
+                    Logger::Log("Missing argument to '-o'.", LogSeverity::Error);
+                    return 1;
+                }
+            },
+            _ if arg.StartsWith("-I") => {
+                if arg.Length() > 2 {
+                    include_dirs.PushBack(arg.SubString(2));
+                } else {
+                    i += 1;
+
+                    if i < args.Length() {
+                        include_dirs.PushBack(args[i].Copy());
+                    } else {
+                        Logger::Log("Missing argument to '-I'.", LogSeverity::Error);
+                        return 1;
+                    }
+                }
+            },
+            _ if arg.StartsWith("-") => {
+                Logger::Log("Unknown option '" + arg + "'.", LogSeverity::Error);
+                return 1;
+            },
+            _ if !input.Empty() => {
+                Logger::Log("Already specified an input file.", LogSeverity::Error);
+                return 1;
+            },
+            _ if !FileExists(&arg) => {
+                Logger::Log("Cannot find '" + arg + "'.", LogSeverity::Error);
+                return 1;
+            },
+            _ => { input = arg; }
         }
 
         i += 1;
@@ -196,23 +212,23 @@ fn Main(args: &mut Vector<String>) -> i32 {
     let mut arena = Arena();
     let mut driver = Driver(&mut arena);
     driver.include_dirs = include_dirs;
-    if !contents.Empty() { driver.Override(input, contents); }
-    driver.Load(input);
+    if !contents.Empty() { driver.Override(&input, &contents); }
+    driver.Load(&input);
     if Logger::HasError() { return 1; }
 
     let mut checker = Checker();
-    checker.Check(driver.files);
+    checker.Check(&driver.files);
     if Logger::HasError() { return 1; }
     if syntax_only { return 0; }
 
     let mut emitter = Emitter(&mut checker);
-    let text = emitter.Emit(SplitPath(input).1);
+    let text = emitter.Emit(&Path(&input).FileName());
 
     if output.Empty() {
-        output = SplitExtension(input).0 + ".sv";
+        output = Path(&input).WithExtension("sv").ToString();
     }
 
-    if let Result<(), IOError>::Err(error) = File::WriteText(output, text) {
+    if let Err(error) = File::WriteText(&output, &text) {
         Logger::Log("Failed to write file '" + output + "': " + error.ToString() + ".", LogSeverity::Error);
         return 1;
     }

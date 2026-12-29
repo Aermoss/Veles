@@ -1,0 +1,43 @@
+#[include "UartTx.vel"]
+
+const CLK_FREQ = 27_000_000;
+const BAUD_RATE = 115_200;
+const MESSAGE_LENGTH = 7;
+
+extern module Gowin_rPLL(clkin: in clock, clkout: out clock, lock: out bool);
+
+module UartHello(clk: in clock, rst: in reset, uart_tx: out bool, leds: out u6) {
+    reg index: u<clog2(MESSAGE_LENGTH)> = 0;
+    reg history: [u8; 16];
+    reg written: u4 = 0;
+    wire byte: u8;
+
+    comb {
+        match index {
+            0 => byte = 0x48,
+            1 => byte = 0x65,
+            2 => byte = 0x6C,
+            3 => byte = 0x6C,
+            4 => byte = 0x6F,
+            5 => byte = 0x21,
+            _ => byte = 0x0A
+        }
+    }
+
+    let uart = UartTx {
+        clks_per_bit: (CLK_FREQ / BAUD_RATE) as u16,
+        tx_data: byte,
+        tx_write: !uart.tx_busy
+    };
+
+    uart_tx = uart.tx_pin;
+    leds = !history[written - 1][5:0];
+
+    seq {
+        if !uart.tx_busy {
+            history[written] <- byte;
+            written <- written + 1;
+            index <- if index == MESSAGE_LENGTH - 1 { 0 } else { index + 1 };
+        }
+    }
+}

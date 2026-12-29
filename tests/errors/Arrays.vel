@@ -1,0 +1,33 @@
+module Cell(clk: in clock, value: in u8, total: out u8, #[if 1 > 2] extra: out u8) { total = value; }
+module Sink(values: in [u8; 3], y: out u8) { y = values[0]; }
+module Arrays(clk: in clock, data: in u8, select: in u2, small: in u8, wide: in u16, y: out u8, z: out u8, w: out u8) {
+    for i in 0..3 {
+        let cell = Cell { value: data };
+        let scaled = cell.total;
+        let mixed = if i == 0 { small } else { wide };
+        wire driven: u8;
+        driven = data;
+        enum Inner { A, B }
+    }
+
+    for i in 0..2 {
+        let pair = data;
+    }
+
+    for i in 0..data {
+        let bad = data;
+    }
+
+    let cell_0: u8 = 1;
+    let out_of_range = scaled[5];
+    let whole = cell.total;
+    let chosen = cell[select].total;
+    let picked = mixed[select];
+    driven[select] = data;
+    let short = Sink { values: pair };
+    let switched = cell[0].extra;
+    let missing = Sink { };
+    y = scaled;
+    z = out_of_range;
+    w = whole;
+}

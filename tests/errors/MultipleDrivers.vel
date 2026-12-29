@@ -1,0 +1,7 @@
+module MultipleDrivers(clk: in clock, a: in u8, y: out u8) {
+    reg count: u8 = 0;
+    y = a;
+    comb { y = count; }
+    seq { count <- count + 1; }
+    seq { count <- 0; }
+}

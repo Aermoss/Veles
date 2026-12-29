@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-#[include "std/str", "std/vec", "src/Source.zir", "src/Semantic.zir" : *]
+use src::Semantic::{ModuleInfo, Scope, Symbol, Type};
+use src::Source::SourceSpan;
 
 enum ASTNodeKind: u8 {
     Type, Expression, Statement, Port, Item
 }
 
-class ASTNode {
+pub class ASTNode {
     pub kind: ASTNodeKind,
     pub span: SourceSpan;
 
@@ -31,89 +32,93 @@ class ASTNode {
     virtual ~ASTNode(&mut this) {}
 }
 
-enum ASTTypeKind: u8 {
+pub enum ASTTypeKind: u8 {
     Named, Sized, Array
 }
 
-class ASTType : ASTNode {
+pub class ASTType: ASTNode {
     pub kind: ASTTypeKind;
 
-    ASTType(&mut this, kind: ASTTypeKind, span: SourceSpan) : ASTNode(ASTNodeKind::Type, span) {
+    ASTType(&mut this, kind: ASTTypeKind, span: SourceSpan): ASTNode(ASTNodeKind::Type, span) {
         this.kind = kind;
     }
 }
 
-class ASTNamedType : ASTType {
+pub class ASTNamedType: ASTType {
     pub name: String;
 
-    ASTNamedType(&mut this, name: &String, span: SourceSpan) : ASTType(ASTTypeKind::Named, span) {
-        this.name = name;
+    ASTNamedType(&mut this, name: &String, span: SourceSpan): ASTType(ASTTypeKind::Named, span) {
+        this.name = name.Copy();
     }
 }
 
-class ASTSizedType : ASTType {
+pub class ASTSizedType: ASTType {
     pub signed: bool,
-    pub width: *mut ASTExpression;
+    pub width: &mut ASTExpression;
 
-    ASTSizedType(&mut this, signed: bool, width: *mut ASTExpression, span: SourceSpan) : ASTType(ASTTypeKind::Sized, span) {
+    ASTSizedType(&mut this, signed: bool, width: &mut ASTExpression, span: SourceSpan): ASTType(ASTTypeKind::Sized, span) {
         (this.signed, this.width) = (signed, width);
     }
 }
 
-class ASTArrayType : ASTType {
-    pub element: *mut ASTType,
-    pub length: *mut ASTExpression;
+pub class ASTArrayType: ASTType {
+    pub element: &mut ASTType,
+    pub length: &mut ASTExpression;
 
-    ASTArrayType(&mut this, element: *mut ASTType, length: *mut ASTExpression, span: SourceSpan) : ASTType(ASTTypeKind::Array, span) {
+    ASTArrayType(&mut this, element: &mut ASTType, length: &mut ASTExpression, span: SourceSpan): ASTType(ASTTypeKind::Array, span) {
         (this.element, this.length) = (element, length);
     }
 }
 
-enum ASTExpressionKind: u8 {
+pub enum ASTExpressionKind: u8 {
     Integer, Boolean, String, Path, Unary, Binary, Index, Slice, Member, Call, Cast, If, Instance
 }
 
-class ASTExpression : ASTNode {
+pub class ASTExpression: ASTNode {
     pub kind: ASTExpressionKind,
-    pub resolved: *mut Type = null,
-    pub constant: bool = false,
+    pub resolved: Option<&mut Type> = None,
+    pub constant = false,
     pub value: i64 = 0;
 
-    ASTExpression(&mut this, kind: ASTExpressionKind, span: SourceSpan) : ASTNode(ASTNodeKind::Expression, span) {
+    ASTExpression(&mut this, kind: ASTExpressionKind, span: SourceSpan): ASTNode(ASTNodeKind::Expression, span) {
         this.kind = kind;
+    }
+
+    pub fn ResolvedType(&this) -> &mut Type {
+        this.resolved.Unwrap()
     }
 }
 
-class ASTIntegerLiteral : ASTExpression {
+pub class ASTIntegerLiteral: ASTExpression {
     pub literal: i64,
     pub radix: u32;
 
-    ASTIntegerLiteral(&mut this, literal: i64, radix: u32, span: SourceSpan) : ASTExpression(ASTExpressionKind::Integer, span) {
+    ASTIntegerLiteral(&mut this, literal: i64, radix: u32, span: SourceSpan): ASTExpression(ASTExpressionKind::Integer, span) {
         (this.literal, this.radix) = (literal, radix);
     }
 }
 
-class ASTBooleanLiteral : ASTExpression {
+pub class ASTBooleanLiteral: ASTExpression {
     pub literal: bool;
 
-    ASTBooleanLiteral(&mut this, literal: bool, span: SourceSpan) : ASTExpression(ASTExpressionKind::Boolean, span) {
+    ASTBooleanLiteral(&mut this, literal: bool, span: SourceSpan): ASTExpression(ASTExpressionKind::Boolean, span) {
         this.literal = literal;
     }
 }
 
-class ASTStringLiteral : ASTExpression {
+pub class ASTStringLiteral: ASTExpression {
     pub text: String;
 
-    ASTStringLiteral(&mut this, text: &String, span: SourceSpan) : ASTExpression(ASTExpressionKind::String, span) {
-        this.text = text;
+    ASTStringLiteral(&mut this, text: &String, span: SourceSpan): ASTExpression(ASTExpressionKind::String, span) {
+        this.text = text.Copy();
     }
 }
 
-class ASTPathExpression : ASTExpression {
-    pub segments: Vector<String>,
-    pub symbol: *mut Symbol = null;
+pub class ASTPathExpression: ASTExpression {
+    pub segments = Vector<String>(),
+    pub symbol: Option<&mut Symbol> = None;
 
-    ASTPathExpression(&mut this, span: SourceSpan) : ASTExpression(ASTExpressionKind::Path, span) {}
+    ASTPathExpression(&mut this, span: SourceSpan): ASTExpression(ASTExpressionKind::Path, span) {}
 
     pub fn ToString(&this) -> String {
         let mut result = String();
@@ -127,27 +132,25 @@ class ASTPathExpression : ASTExpression {
     }
 }
 
-enum ASTUnaryKind: u8 {
+pub enum ASTUnaryKind: u8 {
     Negate, Not
 }
 
-class ASTUnaryExpression : ASTExpression {
+pub class ASTUnaryExpression: ASTExpression {
     pub op: ASTUnaryKind,
-    pub operand: *mut ASTExpression;
+    pub operand: &mut ASTExpression;
 
-    ASTUnaryExpression(&mut this, op: ASTUnaryKind, operand: *mut ASTExpression, span: SourceSpan) : ASTExpression(ASTExpressionKind::Unary, span) {
+    ASTUnaryExpression(&mut this, op: ASTUnaryKind, operand: &mut ASTExpression, span: SourceSpan): ASTExpression(ASTExpressionKind::Unary, span) {
         (this.op, this.operand) = (op, operand);
     }
 }
 
-enum ASTBinaryKind: u8 {
+pub enum ASTBinaryKind: u8 {
     Add, Subtract, Multiply, Divide, Modulo,
     BitwiseAnd, BitwiseOr, BitwiseXor, LeftShift, RightShift,
     Equal, NotEqual, Less, Greater, LessEqual, GreaterEqual,
-    And, Or
-}
+    And, Or;
 
-extend ASTBinaryKind {
     pub fn Text(this) -> String {
         match this {
             ASTBinaryKind::Add => "+",
@@ -185,337 +188,337 @@ extend ASTBinaryKind {
     }
 }
 
-class ASTBinaryExpression : ASTExpression {
+pub class ASTBinaryExpression: ASTExpression {
     pub op: ASTBinaryKind,
-    pub left: *mut ASTExpression,
-    pub right: *mut ASTExpression,
-    pub folded: *mut ASTExpression = null;
+    pub left: &mut ASTExpression,
+    pub right: &mut ASTExpression,
+    pub folded: Option<&mut ASTExpression> = None;
 
-    ASTBinaryExpression(&mut this, op: ASTBinaryKind, left: *mut ASTExpression, right: *mut ASTExpression, span: SourceSpan) : ASTExpression(ASTExpressionKind::Binary, span) {
+    ASTBinaryExpression(&mut this, op: ASTBinaryKind, left: &mut ASTExpression, right: &mut ASTExpression, span: SourceSpan): ASTExpression(ASTExpressionKind::Binary, span) {
         (this.op, this.left, this.right) = (op, left, right);
     }
 }
 
-class ASTIndexExpression : ASTExpression {
-    pub base: *mut ASTExpression,
-    pub index: *mut ASTExpression,
-    pub element: *mut ASTExpression = null,
-    pub choices: Vector<*mut ASTExpression>;
+pub class ASTIndexExpression: ASTExpression {
+    pub base: &mut ASTExpression,
+    pub index: &mut ASTExpression,
+    pub element: Option<&mut ASTExpression> = None,
+    pub choices = Vector<&mut ASTExpression>();
 
-    ASTIndexExpression(&mut this, base: *mut ASTExpression, index: *mut ASTExpression, span: SourceSpan) : ASTExpression(ASTExpressionKind::Index, span) {
+    ASTIndexExpression(&mut this, base: &mut ASTExpression, index: &mut ASTExpression, span: SourceSpan): ASTExpression(ASTExpressionKind::Index, span) {
         (this.base, this.index) = (base, index);
     }
 }
 
-class ASTSliceExpression : ASTExpression {
-    pub base: *mut ASTExpression,
-    pub high: *mut ASTExpression,
-    pub low: *mut ASTExpression,
+pub class ASTSliceExpression: ASTExpression {
+    pub base: &mut ASTExpression,
+    pub high: &mut ASTExpression,
+    pub low: &mut ASTExpression,
     pub high_value: i64 = 0,
     pub low_value: i64 = 0;
 
-    ASTSliceExpression(&mut this, base: *mut ASTExpression, high: *mut ASTExpression, low: *mut ASTExpression, span: SourceSpan) : ASTExpression(ASTExpressionKind::Slice, span) {
+    ASTSliceExpression(&mut this, base: &mut ASTExpression, high: &mut ASTExpression, low: &mut ASTExpression, span: SourceSpan): ASTExpression(ASTExpressionKind::Slice, span) {
         (this.base, this.high, this.low) = (base, high, low);
     }
 }
 
-class ASTMemberExpression : ASTExpression {
-    pub base: *mut ASTExpression,
+pub class ASTMemberExpression: ASTExpression {
+    pub base: &mut ASTExpression,
     pub name: String,
-    pub instance: *mut Symbol = null,
-    pub port: *mut Symbol = null;
+    pub instance: Option<&mut Symbol> = None,
+    pub port: Option<&mut Symbol> = None;
 
-    ASTMemberExpression(&mut this, base: *mut ASTExpression, name: &String, span: SourceSpan) : ASTExpression(ASTExpressionKind::Member, span) {
-        (this.base, this.name) = (base, name);
+    ASTMemberExpression(&mut this, base: &mut ASTExpression, name: &String, span: SourceSpan): ASTExpression(ASTExpressionKind::Member, span) {
+        (this.base, this.name) = (base, name.Copy());
     }
 }
 
-class ASTCallExpression : ASTExpression {
+pub class ASTCallExpression: ASTExpression {
     pub name: String,
-    pub arguments: Vector<*mut ASTExpression>;
+    pub arguments = Vector<&mut ASTExpression>();
 
-    ASTCallExpression(&mut this, name: &String, span: SourceSpan) : ASTExpression(ASTExpressionKind::Call, span) {
-        this.name = name;
+    ASTCallExpression(&mut this, name: &String, span: SourceSpan): ASTExpression(ASTExpressionKind::Call, span) {
+        this.name = name.Copy();
     }
 }
 
-class ASTCastExpression : ASTExpression {
-    pub operand: *mut ASTExpression,
-    pub target: *mut ASTType;
+pub class ASTCastExpression: ASTExpression {
+    pub operand: &mut ASTExpression,
+    pub target: &mut ASTType;
 
-    ASTCastExpression(&mut this, operand: *mut ASTExpression, target: *mut ASTType, span: SourceSpan) : ASTExpression(ASTExpressionKind::Cast, span) {
+    ASTCastExpression(&mut this, operand: &mut ASTExpression, target: &mut ASTType, span: SourceSpan): ASTExpression(ASTExpressionKind::Cast, span) {
         (this.operand, this.target) = (operand, target);
     }
 }
 
-class ASTIfExpression : ASTExpression {
-    pub condition: *mut ASTExpression,
-    pub then: *mut ASTExpression,
-    pub otherwise: *mut ASTExpression,
-    pub chosen: *mut ASTExpression = null;
+pub class ASTIfExpression: ASTExpression {
+    pub condition: &mut ASTExpression,
+    pub then: &mut ASTExpression,
+    pub otherwise: &mut ASTExpression,
+    pub chosen: Option<&mut ASTExpression> = None;
 
-    ASTIfExpression(&mut this, condition: *mut ASTExpression, then: *mut ASTExpression, otherwise: *mut ASTExpression, span: SourceSpan) : ASTExpression(ASTExpressionKind::If, span) {
+    ASTIfExpression(&mut this, condition: &mut ASTExpression, then: &mut ASTExpression, otherwise: &mut ASTExpression, span: SourceSpan): ASTExpression(ASTExpressionKind::If, span) {
         (this.condition, this.then, this.otherwise) = (condition, then, otherwise);
     }
 }
 
-class ASTConnection {
+pub class ASTConnection {
     pub name: String,
-    pub value: *mut ASTExpression,
+    pub value: &mut ASTExpression,
     pub span: SourceSpan,
-    pub text: String,
-    pub port: *mut Symbol = null;
+    pub text = String(),
+    pub port: Option<&mut Symbol> = None;
 
-    ASTConnection(&mut this, name: &String, value: *mut ASTExpression, span: SourceSpan) {
-        (this.name, this.value, this.span) = (name, value, span);
+    ASTConnection(&mut this, name: &String, value: &mut ASTExpression, span: SourceSpan) {
+        (this.name, this.value, this.span) = (name.Copy(), value, span);
     }
 }
 
-class ASTInstanceExpression : ASTExpression {
+pub class ASTInstanceExpression: ASTExpression {
     pub module: String,
-    pub parameters: Vector<*mut ASTConnection>,
-    pub connections: Vector<*mut ASTConnection>,
-    pub target: *mut Symbol = null;
+    pub parameters = Vector<&mut ASTConnection>(),
+    pub connections = Vector<&mut ASTConnection>(),
+    pub target: Option<&mut Symbol> = None;
 
-    ASTInstanceExpression(&mut this, module: &String, span: SourceSpan) : ASTExpression(ASTExpressionKind::Instance, span) {
-        this.module = module;
+    ASTInstanceExpression(&mut this, module: &String, span: SourceSpan): ASTExpression(ASTExpressionKind::Instance, span) {
+        this.module = module.Copy();
     }
 }
 
-enum ASTStatementKind: u8 {
+pub enum ASTStatementKind: u8 {
     Block, Assign, If, Match, For
 }
 
-class ASTStatement : ASTNode {
+pub class ASTStatement: ASTNode {
     pub kind: ASTStatementKind;
 
-    ASTStatement(&mut this, kind: ASTStatementKind, span: SourceSpan) : ASTNode(ASTNodeKind::Statement, span) {
+    ASTStatement(&mut this, kind: ASTStatementKind, span: SourceSpan): ASTNode(ASTNodeKind::Statement, span) {
         this.kind = kind;
     }
 }
 
-class ASTBlockStatement : ASTStatement {
-    pub statements: Vector<*mut ASTStatement>;
+pub class ASTBlockStatement: ASTStatement {
+    pub statements = Vector<&mut ASTStatement>();
 
-    ASTBlockStatement(&mut this, span: SourceSpan) : ASTStatement(ASTStatementKind::Block, span) {}
+    ASTBlockStatement(&mut this, span: SourceSpan): ASTStatement(ASTStatementKind::Block, span) {}
 }
 
-class ASTAssignStatement : ASTStatement {
-    pub target: *mut ASTExpression,
-    pub value: *mut ASTExpression,
+pub class ASTAssignStatement: ASTStatement {
+    pub target: &mut ASTExpression,
+    pub value: &mut ASTExpression,
     pub nonblocking: bool,
-    pub symbol: *mut Symbol = null,
-    pub whole: bool = false;
+    pub symbol: Option<&mut Symbol> = None,
+    pub whole = false;
 
-    ASTAssignStatement(&mut this, target: *mut ASTExpression, value: *mut ASTExpression, nonblocking: bool, span: SourceSpan) : ASTStatement(ASTStatementKind::Assign, span) {
+    ASTAssignStatement(&mut this, target: &mut ASTExpression, value: &mut ASTExpression, nonblocking: bool, span: SourceSpan): ASTStatement(ASTStatementKind::Assign, span) {
         (this.target, this.value, this.nonblocking) = (target, value, nonblocking);
     }
 }
 
-class ASTIfStatement : ASTStatement {
-    pub condition: *mut ASTExpression,
-    pub then: *mut ASTBlockStatement,
-    pub otherwise: *mut ASTStatement,
-    pub folded: bool = false,
-    pub chosen: *mut ASTStatement = null;
+pub class ASTIfStatement: ASTStatement {
+    pub condition: &mut ASTExpression,
+    pub then: &mut ASTBlockStatement,
+    pub otherwise: Option<&mut ASTStatement>,
+    pub folded = false,
+    pub chosen: Option<&mut ASTStatement> = None;
 
-    ASTIfStatement(&mut this, condition: *mut ASTExpression, then: *mut ASTBlockStatement, otherwise: *mut ASTStatement, span: SourceSpan) : ASTStatement(ASTStatementKind::If, span) {
+    ASTIfStatement(&mut this, condition: &mut ASTExpression, then: &mut ASTBlockStatement, otherwise: Option<&mut ASTStatement>, span: SourceSpan): ASTStatement(ASTStatementKind::If, span) {
         (this.condition, this.then, this.otherwise) = (condition, then, otherwise);
     }
 }
 
-class ASTMatchArm {
-    pub patterns: Vector<*mut ASTExpression>,
-    pub wildcard: bool = false,
-    pub body: *mut ASTStatement = null,
+pub class ASTMatchArm {
+    pub patterns: Vector<&mut ASTExpression>,
+    pub wildcard: bool,
+    pub body: &mut ASTStatement,
     pub span: SourceSpan;
 
-    ASTMatchArm(&mut this, span: SourceSpan) {
-        this.span = span;
+    ASTMatchArm(&mut this, patterns: Vector<&mut ASTExpression>, wildcard: bool, body: &mut ASTStatement, span: SourceSpan) {
+        (this.patterns, this.wildcard, this.body, this.span) = (patterns, wildcard, body, span);
     }
 }
 
-class ASTMatchStatement : ASTStatement {
-    pub scrutinee: *mut ASTExpression,
-    pub arms: Vector<*mut ASTMatchArm>,
-    pub exhaustive: bool = false;
+pub class ASTMatchStatement: ASTStatement {
+    pub scrutinee: &mut ASTExpression,
+    pub arms = Vector<&mut ASTMatchArm>(),
+    pub exhaustive = false;
 
-    ASTMatchStatement(&mut this, scrutinee: *mut ASTExpression, span: SourceSpan) : ASTStatement(ASTStatementKind::Match, span) {
+    ASTMatchStatement(&mut this, scrutinee: &mut ASTExpression, span: SourceSpan): ASTStatement(ASTStatementKind::Match, span) {
         this.scrutinee = scrutinee;
     }
 }
 
-class ASTForStatement : ASTStatement {
+pub class ASTForStatement: ASTStatement {
     pub variable: String,
-    pub start: *mut ASTExpression,
-    pub end: *mut ASTExpression,
-    pub body: *mut ASTBlockStatement,
-    pub unrolled: *mut ASTBlockStatement = null;
+    pub start: &mut ASTExpression,
+    pub end: &mut ASTExpression,
+    pub body: &mut ASTBlockStatement,
+    pub unrolled: Option<&mut ASTBlockStatement> = None;
 
-    ASTForStatement(&mut this, variable: &String, start: *mut ASTExpression, end: *mut ASTExpression, body: *mut ASTBlockStatement, span: SourceSpan) : ASTStatement(ASTStatementKind::For, span) {
-        (this.variable, this.start, this.end, this.body) = (variable, start, end, body);
+    ASTForStatement(&mut this, variable: &String, start: &mut ASTExpression, end: &mut ASTExpression, body: &mut ASTBlockStatement, span: SourceSpan): ASTStatement(ASTStatementKind::For, span) {
+        (this.variable, this.start, this.end, this.body) = (variable.Copy(), start, end, body);
     }
 }
 
-enum ASTItemKind: u8 {
+pub enum ASTItemKind: u8 {
     Const, Type, Enum, Module, Signal, Assign, Comb, Seq, For, If
 }
 
-class ASTItem : ASTNode {
+pub class ASTItem: ASTNode {
     pub kind: ASTItemKind;
 
-    ASTItem(&mut this, kind: ASTItemKind, span: SourceSpan) : ASTNode(ASTNodeKind::Item, span) {
+    ASTItem(&mut this, kind: ASTItemKind, span: SourceSpan): ASTNode(ASTNodeKind::Item, span) {
         this.kind = kind;
     }
 }
 
-class ASTConstItem : ASTItem {
+pub class ASTConstItem: ASTItem {
     pub name: String,
-    pub declared: *mut ASTType,
-    pub value: *mut ASTExpression,
-    pub symbol: *mut Symbol = null;
+    pub declared: Option<&mut ASTType>,
+    pub value: &mut ASTExpression,
+    pub symbol: Option<&mut Symbol> = None;
 
-    ASTConstItem(&mut this, name: &String, declared: *mut ASTType, value: *mut ASTExpression, span: SourceSpan) : ASTItem(ASTItemKind::Const, span) {
-        (this.name, this.declared, this.value) = (name, declared, value);
+    ASTConstItem(&mut this, name: &String, declared: Option<&mut ASTType>, value: &mut ASTExpression, span: SourceSpan): ASTItem(ASTItemKind::Const, span) {
+        (this.name, this.declared, this.value) = (name.Copy(), declared, value);
     }
 }
 
-class ASTTypeItem : ASTItem {
+pub class ASTTypeItem: ASTItem {
     pub name: String,
-    pub aliased: *mut ASTType,
-    pub symbol: *mut Symbol = null;
+    pub aliased: &mut ASTType,
+    pub symbol: Option<&mut Symbol> = None;
 
-    ASTTypeItem(&mut this, name: &String, aliased: *mut ASTType, span: SourceSpan) : ASTItem(ASTItemKind::Type, span) {
-        (this.name, this.aliased) = (name, aliased);
+    ASTTypeItem(&mut this, name: &String, aliased: &mut ASTType, span: SourceSpan): ASTItem(ASTItemKind::Type, span) {
+        (this.name, this.aliased) = (name.Copy(), aliased);
     }
 }
 
-class ASTVariant {
+pub class ASTVariant {
     pub name: String,
-    pub value: *mut ASTExpression,
+    pub value: Option<&mut ASTExpression>,
     pub span: SourceSpan;
 
-    ASTVariant(&mut this, name: &String, value: *mut ASTExpression, span: SourceSpan) {
-        (this.name, this.value, this.span) = (name, value, span);
+    ASTVariant(&mut this, name: &String, value: Option<&mut ASTExpression>, span: SourceSpan) {
+        (this.name, this.value, this.span) = (name.Copy(), value, span);
     }
 }
 
-class ASTEnumItem : ASTItem {
+pub class ASTEnumItem: ASTItem {
     pub name: String,
-    pub base: *mut ASTType,
-    pub variants: Vector<*mut ASTVariant>,
-    pub symbol: *mut Symbol = null;
+    pub base: Option<&mut ASTType>,
+    pub variants = Vector<&mut ASTVariant>(),
+    pub symbol: Option<&mut Symbol> = None;
 
-    ASTEnumItem(&mut this, name: &String, base: *mut ASTType, span: SourceSpan) : ASTItem(ASTItemKind::Enum, span) {
-        (this.name, this.base) = (name, base);
+    ASTEnumItem(&mut this, name: &String, base: Option<&mut ASTType>, span: SourceSpan): ASTItem(ASTItemKind::Enum, span) {
+        (this.name, this.base) = (name.Copy(), base);
     }
 }
 
-class ASTPort : ASTNode {
+pub class ASTPort: ASTNode {
     pub name: String,
     pub input: bool,
     pub registered: bool,
-    pub declared: *mut ASTType,
-    pub init: *mut ASTExpression,
-    pub bidirectional: bool = false,
-    pub condition: *mut ASTExpression = null,
-    pub symbol: *mut Symbol = null;
+    pub declared: &mut ASTType,
+    pub init: Option<&mut ASTExpression>,
+    pub bidirectional = false,
+    pub condition: Option<&mut ASTExpression> = None,
+    pub symbol: Option<&mut Symbol> = None;
 
-    ASTPort(&mut this, name: &String, input: bool, registered: bool, declared: *mut ASTType, init: *mut ASTExpression, span: SourceSpan) : ASTNode(ASTNodeKind::Port, span) {
-        (this.name, this.input, this.registered, this.declared, this.init) = (name, input, registered, declared, init);
+    ASTPort(&mut this, name: &String, input: bool, registered: bool, declared: &mut ASTType, init: Option<&mut ASTExpression>, span: SourceSpan): ASTNode(ASTNodeKind::Port, span) {
+        (this.name, this.input, this.registered, this.declared, this.init) = (name.Copy(), input, registered, declared, init);
     }
 }
 
-class ASTModuleItem : ASTItem {
+pub class ASTModuleItem: ASTItem {
     pub name: String,
     pub external: bool,
-    pub parameters: Vector<String>,
-    pub ports: Vector<*mut ASTPort>,
-    pub items: Vector<*mut ASTItem>,
-    pub info: *mut ModuleInfo = null;
+    pub parameters = Vector<String>(),
+    pub ports = Vector<&mut ASTPort>(),
+    pub items = Vector<&mut ASTItem>(),
+    pub info: Option<&mut ModuleInfo> = None;
 
-    ASTModuleItem(&mut this, name: &String, external: bool, span: SourceSpan) : ASTItem(ASTItemKind::Module, span) {
-        (this.name, this.external) = (name, external);
+    ASTModuleItem(&mut this, name: &String, external: bool, span: SourceSpan): ASTItem(ASTItemKind::Module, span) {
+        (this.name, this.external) = (name.Copy(), external);
     }
 }
 
-enum ASTSignalKind: u8 {
+pub enum ASTSignalKind: u8 {
     Let, Wire, Reg
 }
 
-class ASTSignalItem : ASTItem {
+pub class ASTSignalItem: ASTItem {
     pub signal: ASTSignalKind,
     pub name: String,
-    pub declared: *mut ASTType,
-    pub value: *mut ASTExpression,
-    pub symbol: *mut Symbol = null;
+    pub declared: Option<&mut ASTType>,
+    pub value: Option<&mut ASTExpression>,
+    pub symbol: Option<&mut Symbol> = None;
 
-    ASTSignalItem(&mut this, signal: ASTSignalKind, name: &String, declared: *mut ASTType, value: *mut ASTExpression, span: SourceSpan) : ASTItem(ASTItemKind::Signal, span) {
-        (this.signal, this.name, this.declared, this.value) = (signal, name, declared, value);
+    ASTSignalItem(&mut this, signal: ASTSignalKind, name: &String, declared: Option<&mut ASTType>, value: Option<&mut ASTExpression>, span: SourceSpan): ASTItem(ASTItemKind::Signal, span) {
+        (this.signal, this.name, this.declared, this.value) = (signal, name.Copy(), declared, value);
     }
 }
 
-class ASTAssignItem : ASTItem {
-    pub target: *mut ASTExpression,
-    pub value: *mut ASTExpression,
-    pub symbol: *mut Symbol = null;
+pub class ASTAssignItem: ASTItem {
+    pub target: &mut ASTExpression,
+    pub value: &mut ASTExpression,
+    pub symbol: Option<&mut Symbol> = None;
 
-    ASTAssignItem(&mut this, target: *mut ASTExpression, value: *mut ASTExpression, span: SourceSpan) : ASTItem(ASTItemKind::Assign, span) {
+    ASTAssignItem(&mut this, target: &mut ASTExpression, value: &mut ASTExpression, span: SourceSpan): ASTItem(ASTItemKind::Assign, span) {
         (this.target, this.value) = (target, value);
     }
 }
 
-class ASTCombItem : ASTItem {
-    pub body: *mut ASTBlockStatement;
+pub class ASTCombItem: ASTItem {
+    pub body: &mut ASTBlockStatement;
 
-    ASTCombItem(&mut this, body: *mut ASTBlockStatement, span: SourceSpan) : ASTItem(ASTItemKind::Comb, span) {
+    ASTCombItem(&mut this, body: &mut ASTBlockStatement, span: SourceSpan): ASTItem(ASTItemKind::Comb, span) {
         this.body = body;
     }
 }
 
-class ASTSeqItem : ASTItem {
-    pub clock: *mut ASTExpression,
-    pub reset: *mut ASTExpression,
-    pub body: *mut ASTBlockStatement,
-    pub registers: Vector<*mut Symbol>;
+pub class ASTSeqItem: ASTItem {
+    pub clock: Option<&mut ASTExpression>,
+    pub reset: Option<&mut ASTExpression>,
+    pub body: &mut ASTBlockStatement,
+    pub registers = Vector<&mut Symbol>();
 
-    ASTSeqItem(&mut this, clock: *mut ASTExpression, reset: *mut ASTExpression, body: *mut ASTBlockStatement, span: SourceSpan) : ASTItem(ASTItemKind::Seq, span) {
+    ASTSeqItem(&mut this, clock: Option<&mut ASTExpression>, reset: Option<&mut ASTExpression>, body: &mut ASTBlockStatement, span: SourceSpan): ASTItem(ASTItemKind::Seq, span) {
         (this.clock, this.reset, this.body) = (clock, reset, body);
     }
 }
 
-class ASTForItem : ASTItem {
+pub class ASTForItem: ASTItem {
     pub variable: String,
-    pub start: *mut ASTExpression,
-    pub end: *mut ASTExpression,
-    pub items: Vector<*mut ASTItem>,
-    pub expanded: Vector<*mut ASTItem>,
-    pub scopes: Vector<*mut Scope>;
+    pub start: &mut ASTExpression,
+    pub end: &mut ASTExpression,
+    pub items = Vector<&mut ASTItem>(),
+    pub expanded = Vector<&mut ASTItem>(),
+    pub scopes = Vector<&mut Scope>();
 
-    ASTForItem(&mut this, variable: &String, start: *mut ASTExpression, end: *mut ASTExpression, span: SourceSpan) : ASTItem(ASTItemKind::For, span) {
-        (this.variable, this.start, this.end) = (variable, start, end);
+    ASTForItem(&mut this, variable: &String, start: &mut ASTExpression, end: &mut ASTExpression, span: SourceSpan): ASTItem(ASTItemKind::For, span) {
+        (this.variable, this.start, this.end) = (variable.Copy(), start, end);
     }
 }
 
-class ASTIfItem : ASTItem {
-    pub condition: *mut ASTExpression,
-    pub then: Vector<*mut ASTItem>,
-    pub otherwise: Vector<*mut ASTItem>,
-    pub expanded: Vector<*mut ASTItem>,
-    pub scopes: Vector<*mut Scope>;
+pub class ASTIfItem: ASTItem {
+    pub condition: &mut ASTExpression,
+    pub then = Vector<&mut ASTItem>(),
+    pub otherwise = Vector<&mut ASTItem>(),
+    pub expanded = Vector<&mut ASTItem>(),
+    pub scopes = Vector<&mut Scope>();
 
-    ASTIfItem(&mut this, condition: *mut ASTExpression, span: SourceSpan) : ASTItem(ASTItemKind::If, span) {
+    ASTIfItem(&mut this, condition: &mut ASTExpression, span: SourceSpan): ASTItem(ASTItemKind::If, span) {
         this.condition = condition;
     }
 }
 
-class ASTFile {
+pub class ASTFile {
     pub path: String,
-    pub items: Vector<*mut ASTItem>,
-    pub includes: Vector<String>,
-    pub include_spans: Vector<SourceSpan>;
+    pub items = Vector<&mut ASTItem>(),
+    pub includes = Vector<String>(),
+    pub include_spans = Vector<SourceSpan>();
 
     ASTFile(&mut this, path: &String) {
-        this.path = path;
+        this.path = path.Copy();
     }
 }

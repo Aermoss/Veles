@@ -14,29 +14,33 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file", "tool/System.zir", "tool/Project.zir" : *]
+use std::file::FileExists;
+use std::io::WriteLine;
+use std::proc::Command;
+use tool::Project::{Failed, Project};
+use tool::System::*;
 
 fn Period(mhz: f64) -> String {
     String::FromFloat(1000.0 / mhz, 3)
 }
 
 fn IsTopPort(project: &Project, name: &String) -> bool {
-    let text = ReadText(project.output);
+    let text = ReadText(&project.output);
     let header = "module " + project.module + " (";
 
-    match text.Find(header) {
-        Option<usize>::Some(start) => {
+    match text.Find(&header) {
+        Some(start) => {
             let rest = text.SubString(start);
-            let end = match rest.Find(");") { Option<usize>::Some(index) => index, Option<usize>::None => rest.Length() };
+            let end = match rest.Find(");") { Some(index) => index, None => rest.Length() };
             let ports = rest.SubString(0, end);
             ports.Contains(" " + name + ",") || ports.Contains(" " + name + "\n")
         },
-        Option<usize>::None => false
+        None => false
     }
 }
 
 fn TimingFile(project: &Project, folder: &String, netlist: &String) -> String {
-    if !project.timing.Empty() { return String(project.timing); }
+    if !project.timing.Empty() { return project.timing.Copy(); }
     if project.clocks.Empty() { return String(); }
     let nets = ReadText(netlist);
     let mut text = String();
@@ -45,7 +49,7 @@ fn TimingFile(project: &Project, folder: &String, netlist: &String) -> String {
         let buffered = clock.name + "_IBUF_I_O";
         let mut target = "get_nets {" + clock.name + "}";
 
-        if IsTopPort(project, clock.name) {
+        if IsTopPort(project, &clock.name) {
             target = if nets.Contains("\"" + buffered + "\"") { "get_nets {" + buffered + "}" } else { "get_ports {" + clock.name + "}" };
         }
 
@@ -53,16 +57,14 @@ fn TimingFile(project: &Project, folder: &String, netlist: &String) -> String {
     }
 
     let path = Join(folder, "clocks.sdc".ToString());
-    if WriteText(path, text) { path } else { String() }
+    if WriteText(&path, &text) { path } else { String() }
 }
 
 fn StripTags(text: &String) -> String {
     let mut result = String();
     let mut inside = false;
 
-    for i in 0..text.Length() {
-        let character = text[i];
-
+    for character in text.Chars() {
         if character == '<' {
             inside = true;
             result += ' ';
@@ -80,17 +82,17 @@ fn Words(text: &String) -> Vector<String> {
     let mut words = Vector<String>();
 
     for word in text.Split(' ') {
-        if !word.Empty() { words.PushBack(word); }
+        if !word.Empty() { words.PushBack(word.Copy()); }
     }
 
     words
 }
 
 fn ReportGowin(folder: &String, name: &String) {
-    let report = Join(folder, "impl/pnr/".ToString() + name + ".rpt.txt");
+    let report = Join(folder, "impl/pnr/" + name + ".rpt.txt");
     let wanted = ["Logic", "Register", "BSRAM", "DSP", "I/O Port"];
 
-    for line in Lines(report) {
+    for line in Lines(&report) {
         let columns = line.Split('|');
         if columns.Length() < 3 { continue; }
         let label = columns[0].Strip();
@@ -102,11 +104,12 @@ fn ReportGowin(folder: &String, name: &String) {
         }
     }
 
-    let timing = ReadText(Join(folder, "impl/pnr/".ToString() + name + "_tr_content.html"));
+    let timing = ReadText(Join(folder, "impl/pnr/" + name + "_tr_content.html"));
 
-    if let Option<usize>::Some(start) = timing.Find("Max Frequency Summary") {
-        let end = match timing.SubString(start).Find("</table>") { Option<usize>::Some(index) => index, Option<usize>::None => 4000 };
-        let words = Words(StripTags(timing.SubString(start, end)));
+    if let Some(start) = timing.Find("Max Frequency Summary") {
+        let rest = timing.SubString(start);
+        let end = match rest.Find("</table>") { Some(index) => index, None => rest.FloorBoundary(4000) };
+        let words = Words(StripTags(rest.SubString(0, end)));
         let mut i: usize = 1;
 
         while i + 1 < words.Length() {
@@ -128,8 +131,8 @@ fn BuildGowin(project: &Project) -> bool {
     }
 
     if project.board.part.Empty() { return Failed("the board has no Gowin part name; set 'part' under [board]"); }
-    let folder = Join(project.build, "gowin".ToString());
-    MakeFolders(folder);
+    let folder = Join(&project.build, "gowin".ToString());
+    MakeFolders(&folder);
     let mut script = "set_device " + project.board.device + " -name " + project.board.part + "\n";
     script += "add_file \"" + project.output + "\"\n";
 
@@ -142,7 +145,7 @@ fn BuildGowin(project: &Project) -> bool {
     }
 
     script += "add_file \"" + project.constraints + "\"\n";
-    let timing = TimingFile(project, folder, String());
+    let timing = TimingFile(project, &folder, String());
     if !timing.Empty() { script += "add_file \"" + timing + "\"\n"; }
     script += "set_option -top_module " + project.module + " -verilog_std sysv2017 -output_base_name " + project.name;
 
@@ -151,29 +154,29 @@ fn BuildGowin(project: &Project) -> bool {
     }
 
     script += "\nrun all\n";
-    let tcl = Join(folder, "build.tcl".ToString());
-    if !WriteText(tcl, script) { return false; }
-    let log = Join(folder, "gw.log".ToString());
+    let tcl = Join(&folder, "build.tcl".ToString());
+    if !WriteText(&tcl, &script) { return false; }
+    let log = Join(&folder, "gw.log".ToString());
     WriteLine("veles: synthesizing and routing with Gowin (" + project.tools.gowin + ")");
-    let previous = CurrentFolder();
-    EnterFolder(folder);
-    let code = Run(project.tools.gowin, Quote(tcl), log);
-    EnterFolder(previous);
-    let bitstream = Join(folder, "impl/pnr/".ToString() + project.name + ".fs");
+    let mut command = Command(&project.tools.gowin);
+    command.Argument(&tcl);
+    command.Folder(&folder);
+    let code = RunLogged(&mut command, &log);
+    let bitstream = Join(&folder, "impl/pnr/" + project.name + ".fs");
 
-    if code != 0 || !FileExists(bitstream) {
-        ShowMatches(log, "ERROR", 10);
+    if code != 0 || !FileExists(&bitstream) {
+        ShowMatches(&log, "ERROR", 10);
 
-        if ReadText(log).Contains("License verification failed") {
-            ShowMatches(log, "License", 2);
+        if ReadText(&log).Contains("License verification failed") {
+            ShowMatches(&log, "License", 2);
             return Failed("Gowin could not read its license; check the .lic path in gwlicense.ini next to gw_sh.exe");
         }
 
-        return Failed("Gowin failed, see " + project.Relative(log));
+        return Failed("Gowin failed, see " + project.Relative(&log));
     }
 
-    if !CopyFile(bitstream, project.Bitstream()) { return Failed("cannot copy the bitstream"); }
-    ReportGowin(folder, project.name);
+    if CopyFile(&bitstream, project.Bitstream()).IsErr() { return Failed("cannot copy the bitstream"); }
+    ReportGowin(&folder, &project.name);
     WriteLine("veles: wrote " + project.Relative(project.Bitstream()));
     true
 }
@@ -194,7 +197,7 @@ fn ReportOpen(log: &String) {
                 let used = fields[1].SubString(0, fields[1].Length() - 1);
                 let label = fields[0].SubString(0, fields[0].Length() - 1);
 
-                if !(used == "0") && !(label == "VCC") && !(label == "GND") && !(label == "GSR") {
+                if used != "0" && label != "VCC" && label != "GND" && label != "GSR" {
                     WriteLine("  " + label + " " * (if label.Length() < 16 { 16 - label.Length() } else { 1 }) + used + "/" + fields[2] + "  " + fields[3]);
                 }
 
@@ -224,10 +227,10 @@ fn BuildOpen(project: &Project) -> bool {
     }
 
     if project.board.synthesis.Empty() { return Failed("the board has no synthesis family; set 'synthesis' under [board]"); }
-    let folder = Join(project.build, "open".ToString());
-    MakeFolders(folder);
-    let netlist = Join(folder, project.name + ".json");
-    let routed = Join(folder, project.name + ".routed.json");
+    let folder = Join(&project.build, "open".ToString());
+    MakeFolders(&folder);
+    let netlist = Join(&folder, project.name + ".json");
+    let routed = Join(&folder, project.name + ".routed.json");
     let mut script = "read_verilog -sv \"" + project.output + "\"\n";
 
     for file in project.Paths("project".ToString(), "files") {
@@ -239,58 +242,80 @@ fn BuildOpen(project: &Project) -> bool {
     }
 
     script += "synth_gowin -family " + project.board.synthesis + " -top " + project.module + " -json \"" + netlist + "\"\n";
-    let synthesis = Join(folder, "synth.ys".ToString());
-    if !WriteText(synthesis, script) { return false; }
-    let synthesis_log = Join(folder, "synth.log".ToString());
+    let synthesis = Join(&folder, "synth.ys".ToString());
+    if !WriteText(&synthesis, &script) { return false; }
+    let synthesis_log = Join(&folder, "synth.log".ToString());
     WriteLine("veles: synthesizing with yosys");
+    let mut yosys = Command(&project.tools.yosys);
+    yosys.Argument("-q");
+    yosys.Argument("-l");
+    yosys.Argument(&synthesis_log);
+    yosys.Argument(&synthesis);
 
-    if Run(project.tools.yosys, "-q -l " + Quote(synthesis_log) + " " + Quote(synthesis), Join(folder, "yosys.txt".ToString())) != 0 {
-        ShowMatches(synthesis_log, "ERROR", 10);
-        return Failed("yosys failed, see " + project.Relative(synthesis_log));
+    if RunLogged(&mut yosys, Join(&folder, "yosys.txt".ToString())) != 0 {
+        ShowMatches(&synthesis_log, "ERROR", 10);
+        return Failed("yosys failed, see " + project.Relative(&synthesis_log));
     }
 
-    let mut arguments = "--json " + Quote(netlist) + " --write " + Quote(routed) + " --device " + project.board.device +
-        " --vopt family=" + project.board.family + " --vopt " + Quote("cst=" + project.constraints) + " --timing-allow-fail";
+    let route_log = Join(&folder, "pnr.log".ToString());
+    let mut nextpnr = Command(&project.tools.nextpnr);
 
-    let timing = TimingFile(project, folder, netlist);
-    if !timing.Empty() { arguments += " --sdc " + Quote(timing); }
-
-    for option in project.config.List("open".ToString(), "options") {
-        arguments += " " + option;
+    for (option, value) in [("--json", netlist.Copy()), ("--write", routed.Copy()), ("--device", project.board.device.Copy()),
+        ("--vopt", "family=" + project.board.family), ("--vopt", "cst=" + project.constraints), ("--log", route_log.Copy())] {
+        nextpnr.Argument(option);
+        nextpnr.Argument(value);
     }
 
-    let route_log = Join(folder, "pnr.log".ToString());
-    arguments += " --log " + Quote(route_log);
+    nextpnr.Argument("--timing-allow-fail");
+    let timing = TimingFile(project, &folder, &netlist);
+
+    if !timing.Empty() {
+        nextpnr.Argument("--sdc");
+        nextpnr.Argument(&timing);
+    }
+
+    for options in project.config.List("open".ToString(), "options") {
+        for option in options.Split(' ') {
+            if !option.Empty() { nextpnr.Argument(option); }
+        }
+    }
+
     WriteLine("veles: placing and routing with nextpnr");
 
-    if Run(project.tools.nextpnr, arguments, Join(folder, "nextpnr.txt".ToString())) != 0 {
-        ShowMatches(route_log, "ERROR", 10);
-        ReportOpen(route_log);
-        return Failed("nextpnr failed, see " + project.Relative(route_log));
+    if RunLogged(&mut nextpnr, Join(&folder, "nextpnr.txt".ToString())) != 0 {
+        ShowMatches(&route_log, "ERROR", 10);
+        ReportOpen(&route_log);
+        return Failed("nextpnr failed, see " + project.Relative(&route_log));
     }
 
-    let pack_log = Join(folder, "pack.txt".ToString());
+    let pack_log = Join(&folder, "pack.txt".ToString());
+    let mut pack = Command(&project.tools.pack);
+    pack.Argument("-d");
+    pack.Argument(&project.board.family);
+    pack.Argument("-o");
+    pack.Argument(project.Bitstream());
+    pack.Argument(&routed);
 
-    if Run(project.tools.pack, "-d " + project.board.family + " -o " + Quote(project.Bitstream()) + " " + Quote(routed), pack_log) != 0 {
-        ShowTail(pack_log, 10);
+    if RunLogged(&mut pack, &pack_log) != 0 {
+        ShowTail(&pack_log, 10);
         return Failed("gowin_pack failed");
     }
 
-    ReportOpen(route_log);
+    ReportOpen(&route_log);
     WriteLine("veles: wrote " + project.Relative(project.Bitstream()));
     true
 }
 
-fn Build(project: &Project, requested: &String) -> bool {
-    let backend = if !requested.Empty() { String(requested) } else if !project.backend.Empty() { String(project.backend) }
+pub fn Build(project: &Project, requested: &String) -> bool {
+    let backend = if !requested.Empty() { requested.Copy() } else if !project.backend.Empty() { project.backend.Copy() }
         else if !project.tools.gowin.Empty() { "gowin".ToString() } else { "open".ToString() };
 
-    if !(backend == "gowin") && !(backend == "open") {
+    if backend != "gowin" && backend != "open" {
         return Failed("unknown backend '" + backend + "'; use gowin or open");
     }
 
     if !project.NeedsBoard() || !project.Compile() { return false; }
-    MakeFolders(project.build);
+    MakeFolders(&project.build);
     if backend == "gowin" { return BuildGowin(project); }
     project.tools.UseSuite(true);
     let built = BuildOpen(project);

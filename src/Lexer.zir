@@ -14,45 +14,47 @@
  * limitations under the License.
  */
 
-#[include "std/str", "std/vec", "src/Token.zir", "src/Logger.zir", "src/Source.zir" : *]
+use src::Logger::{LogSeverity, Logger};
+use src::Source::{SourceFile, SourceSpan, Sources};
+use src::Token::{StringToKeyword, Token, TokenType};
 
-class Lexer {
-    file: *SourceFile = null,
-    file_id: u32 = 0,
-    length: usize = 0,
+pub class Lexer {
+    file: &SourceFile,
+    file_id: u32,
+    length: usize,
     index: usize = 0;
 
     Lexer(&mut this, file_id: u32) {
         this.file_id = file_id;
-        this.file = Sources()->File(file_id);
-        this.length = this.file->text.Length();
+        this.file = Sources().File(file_id).Unwrap();
+        this.length = this.file.text.Length();
     }
 
-    fn IsDigit(&this, character: i8) -> bool {
-        character >= '0' && character <= '9'
+    fn IsDigit(&this, character: u8) -> bool {
+        character.IsAsciiDigit()
     }
 
-    fn IsHexDigit(&this, character: i8) -> bool {
-        (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') || (character >= 'A' && character <= 'F')
+    fn IsHexDigit(&this, character: u8) -> bool {
+        character.IsAsciiHexDigit()
     }
 
-    fn IsAlpha(&this, character: i8) -> bool {
-        (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || character == '_'
+    fn IsAlpha(&this, character: u8) -> bool {
+        character.IsAsciiLetter() || character == b'_'
     }
 
-    fn IsAlphaNum(&this, character: i8) -> bool {
+    fn IsAlphaNum(&this, character: u8) -> bool {
         this.IsAlpha(character) || this.IsDigit(character)
     }
 
-    fn CurrentChar(&this) -> i8 {
-        if this.index >= this.length { return '\0'; }
-        this.file->text.Data()[this.index]
+    fn CurrentChar(&this) -> u8 {
+        if this.index >= this.length { return 0; }
+        this.file.text[this.index]
     }
 
-    fn PeekChar(&this, offset: usize) -> i8 {
+    fn PeekChar(&this, offset: usize) -> u8 {
         let peek_index = this.index + offset;
-        if peek_index >= this.length { return '\0'; }
-        this.file->text.Data()[peek_index]
+        if peek_index >= this.length { return 0; }
+        this.file.text[peek_index]
     }
 
     fn Span(&this, start: usize) -> SourceSpan {
@@ -60,61 +62,58 @@ class Lexer {
     }
 
     fn Make(&this, _type: TokenType, start: usize) -> Token {
-        let mut token: Token;
-        (token._type, token.span) = (_type, this.Span(start));
-        token
+        Token(_type, this.Span(start))
     }
 
     pub fn Text(&this, span: SourceSpan) -> String {
-        String(this.file->text, span.start as usize, (span.end - span.start) as usize)
+        this.file.text.SubString(span.start as usize, (span.end - span.start) as usize)
     }
 
     pub fn Unescape(&this, span: SourceSpan) -> String {
         let text = this.Text(span);
         let mut value = String();
-        let mut i: usize = 1;
+        let mut characters = text.Chars();
+        characters.Next();
 
-        while i + 1 < text.Length() {
-            let character = text[i];
+        while let Some(character) = characters.Next() {
+            if character == '"' { break; }
 
-            if character == '\\' && i + 2 < text.Length() {
-                i += 1;
-                let escaped = text[i];
-
-                value += match escaped {
-                    'n' => '\n',
-                    't' => '\t',
-                    'r' => '\r',
-                    '0' => '\0',
-                    _ => escaped
-                };
-            } else {
+            if character != '\\' {
                 value += character;
+                continue;
             }
 
-            i += 1;
+            let Some(escaped) = characters.Next() else { break; };
+
+            value += match escaped {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                '0' => '\0',
+                _ => escaped
+            };
         }
 
         value
     }
 
     fn SkipComment(&mut this) -> bool {
-        if this.CurrentChar() != '/' { return false; }
+        if this.CurrentChar() != b'/' { return false; }
 
-        if this.PeekChar(1) == '/' {
-            while this.CurrentChar() != '\n' && this.CurrentChar() != '\0' {
+        if this.PeekChar(1) == b'/' {
+            while this.CurrentChar() != b'\n' && this.CurrentChar() != b'\0' {
                 this.index += 1;
             }
 
             return true;
         }
 
-        if this.PeekChar(1) == '*' {
+        if this.PeekChar(1) == b'*' {
             let start = this.index;
             this.index += 2;
 
-            while this.CurrentChar() != '\0' {
-                if this.CurrentChar() == '*' && this.PeekChar(1) == '/' {
+            while this.CurrentChar() != b'\0' {
+                if this.CurrentChar() == b'*' && this.PeekChar(1) == b'/' {
                     this.index += 2;
                     return true;
                 }
@@ -133,15 +132,15 @@ class Lexer {
         let start = this.index;
         this.index += 1;
 
-        while this.CurrentChar() != '"' && this.CurrentChar() != '\n' && this.CurrentChar() != '\0' {
-            if this.CurrentChar() == '\\' && this.PeekChar(1) != '\0' {
+        while this.CurrentChar() != b'"' && this.CurrentChar() != b'\n' && this.CurrentChar() != b'\0' {
+            if this.CurrentChar() == b'\\' && this.PeekChar(1) != b'\0' {
                 this.index += 1;
             }
 
             this.index += 1;
         }
 
-        if this.CurrentChar() == '"' {
+        if this.CurrentChar() == b'"' {
             this.index += 1;
         } else {
             Logger::Log("Unterminated string literal.", this.Span(start), LogSeverity::Error);
@@ -153,11 +152,11 @@ class Lexer {
     fn LexNumber(&mut this) -> Token {
         let start = this.index;
 
-        if this.CurrentChar() == '0' && (this.PeekChar(1) == 'x' || this.PeekChar(1) == 'X' || this.PeekChar(1) == 'b' || this.PeekChar(1) == 'B' || this.PeekChar(1) == 'o' || this.PeekChar(1) == 'O') {
+        if this.CurrentChar() == b'0' && (this.PeekChar(1) == b'x' || this.PeekChar(1) == b'X' || this.PeekChar(1) == b'b' || this.PeekChar(1) == b'B' || this.PeekChar(1) == b'o' || this.PeekChar(1) == b'O') {
             this.index += 2;
         }
 
-        while this.IsHexDigit(this.CurrentChar()) || this.CurrentChar() == '_' {
+        while this.IsHexDigit(this.CurrentChar()) || this.CurrentChar() == b'_' {
             this.index += 1;
         }
 
@@ -182,42 +181,42 @@ class Lexer {
         let (current, next) = (this.CurrentChar(), this.PeekChar(1));
 
         let (_type, length) = match current {
-            '=' if next == '=' => (TokenType::Equal, 2),
-            '=' if next == '>' => (TokenType::FatArrow, 2),
-            '=' => (TokenType::Assign, 1),
-            '!' if next == '=' => (TokenType::NotEqual, 2),
-            '!' => (TokenType::Not, 1),
-            '<' if next == '=' => (TokenType::LessEqual, 2),
-            '<' if next == '<' => (TokenType::LeftShift, 2),
-            '<' if next == '-' => (TokenType::NonBlocking, 2),
-            '<' => (TokenType::Less, 1),
-            '>' if next == '=' => (TokenType::GreaterEqual, 2),
-            '>' if next == '>' => (TokenType::RightShift, 2),
-            '>' => (TokenType::Greater, 1),
-            '&' if next == '&' => (TokenType::And, 2),
-            '&' => (TokenType::BitwiseAnd, 1),
-            '|' if next == '|' => (TokenType::Or, 2),
-            '|' => (TokenType::BitwiseOr, 1),
-            '-' if next == '>' => (TokenType::Arrow, 2),
-            '-' => (TokenType::Minus, 1),
-            ':' if next == ':' => (TokenType::DoubleColon, 2),
-            ':' => (TokenType::Colon, 1),
-            '#' if next == '[' => (TokenType::PreprocessorStart, 2),
-            '^' => (TokenType::BitwiseXor, 1),
-            '+' => (TokenType::Plus, 1),
-            '*' => (TokenType::Mul, 1),
-            '/' => (TokenType::Div, 1),
-            '%' => (TokenType::Mod, 1),
-            '(' => (TokenType::LeftParen, 1),
-            ')' => (TokenType::RightParen, 1),
-            '{' => (TokenType::LeftBrace, 1),
-            '}' => (TokenType::RightBrace, 1),
-            '[' => (TokenType::LeftBracket, 1),
-            ']' => (TokenType::RightBracket, 1),
-            '.' if next == '.' => (TokenType::DotDot, 2),
-            '.' => (TokenType::Dot, 1),
-            ',' => (TokenType::Comma, 1),
-            ';' => (TokenType::Semicolon, 1),
+            b'=' if next == b'=' => (TokenType::Equal, 2),
+            b'=' if next == b'>' => (TokenType::FatArrow, 2),
+            b'=' => (TokenType::Assign, 1),
+            b'!' if next == b'=' => (TokenType::NotEqual, 2),
+            b'!' => (TokenType::Not, 1),
+            b'<' if next == b'=' => (TokenType::LessEqual, 2),
+            b'<' if next == b'<' => (TokenType::LeftShift, 2),
+            b'<' if next == b'-' => (TokenType::NonBlocking, 2),
+            b'<' => (TokenType::Less, 1),
+            b'>' if next == b'=' => (TokenType::GreaterEqual, 2),
+            b'>' if next == b'>' => (TokenType::RightShift, 2),
+            b'>' => (TokenType::Greater, 1),
+            b'&' if next == b'&' => (TokenType::And, 2),
+            b'&' => (TokenType::BitwiseAnd, 1),
+            b'|' if next == b'|' => (TokenType::Or, 2),
+            b'|' => (TokenType::BitwiseOr, 1),
+            b'-' if next == b'>' => (TokenType::Arrow, 2),
+            b'-' => (TokenType::Minus, 1),
+            b':' if next == b':' => (TokenType::DoubleColon, 2),
+            b':' => (TokenType::Colon, 1),
+            b'#' if next == b'[' => (TokenType::PreprocessorStart, 2),
+            b'^' => (TokenType::BitwiseXor, 1),
+            b'+' => (TokenType::Plus, 1),
+            b'*' => (TokenType::Mul, 1),
+            b'/' => (TokenType::Div, 1),
+            b'%' => (TokenType::Mod, 1),
+            b'(' => (TokenType::LeftParen, 1),
+            b')' => (TokenType::RightParen, 1),
+            b'{' => (TokenType::LeftBrace, 1),
+            b'}' => (TokenType::RightBrace, 1),
+            b'[' => (TokenType::LeftBracket, 1),
+            b']' => (TokenType::RightBracket, 1),
+            b'.' if next == b'.' => (TokenType::DotDot, 2),
+            b'.' => (TokenType::Dot, 1),
+            b',' => (TokenType::Comma, 1),
+            b';' => (TokenType::Semicolon, 1),
             _ => (TokenType::Unknown, 1)
         };
 
@@ -229,7 +228,7 @@ class Lexer {
         loop {
             let character = this.CurrentChar();
 
-            if character == ' ' || character == '\t' || character == '\r' || character == '\n' {
+            if character == b' ' || character == b'\t' || character == b'\r' || character == b'\n' {
                 this.index += 1;
                 continue;
             }
@@ -240,11 +239,11 @@ class Lexer {
 
             let start = this.index;
 
-            if character == '\0' {
+            if character == b'\0' {
                 return this.Make(TokenType::EndOfFile, start);
             }
 
-            if character == '"' {
+            if character == b'"' {
                 return this.LexString();
             }
 
@@ -259,11 +258,11 @@ class Lexer {
             let token = this.LexSymbol();
 
             if token._type == TokenType::Unknown {
-                if (character as u8) > 0x7F {
-                    while (this.CurrentChar() as u8 & 0xC0) == 0x80 { this.index += 1; }
+                if character > 0x7F {
+                    while (this.CurrentChar() & 0xC0) == 0x80 { this.index += 1; }
                     Logger::Log("Non-ASCII characters are not allowed outside of strings and comments.", this.Span(start), LogSeverity::Error);
                 } else {
-                    Logger::Log("Invalid symbol '" + character.ToString() + "'.", token.span, LogSeverity::Error);
+                    Logger::Log("Invalid symbol '" + (character as char) + "'.", token.span, LogSeverity::Error);
                 }
 
                 continue;

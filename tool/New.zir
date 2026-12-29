@@ -14,7 +14,11 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file", "tool/System.zir", "tool/Project.zir" : *]
+use std::file::PathExists;
+use std::io::WriteLine;
+use tool::Project::{Failed, PROJECT_FILE};
+use tool::System::{CurrentFolder, Join, MakeFolders, WriteText};
+use tool::Tools::{Board, BoardNames, FindBoard};
 
 fn Number(value: usize) -> String {
     String::FromInteger(value as u64)
@@ -77,32 +81,32 @@ fn ProjectText(name: &String, board: &Board) -> String {
     "bench = [\"test/TopTB.sv\"]\n"
 }
 
-fn NewProject(name: &String, board_name: &String) -> bool {
+pub fn NewProject(name: &String, board_name: &String) -> bool {
     if name.Empty() { return Failed("give the project a name: veles new <name>"); }
 
     let board = match FindBoard(board_name) {
-        Option<Board>::Some(board) => board,
-        Option<Board>::None => {
+        Some(board) => board,
+        None => {
             return Failed("unknown board '" + board_name + "'; known boards: " + BoardNames());
         }
     };
 
     let root = Join(CurrentFolder(), name);
 
-    if PathExists(root) {
+    if PathExists(&root) {
         return Failed("'" + name + "' already exists");
     }
 
-    if !MakeFolders(Join(root, "src".ToString())) || !MakeFolders(Join(root, "test".ToString())) {
+    if !MakeFolders(Join(&root, "src".ToString())) || !MakeFolders(Join(&root, "test".ToString())) {
         return Failed("cannot create '" + name + "'");
     }
 
     let leds = board.led_pins.Length();
-    let written = WriteText(Join(root, PROJECT_FILE.ToString()), ProjectText(name, board)) &&
-        WriteText(Join(root, board.name + ".cst"), ConstraintsText(board)) &&
-        WriteText(Join(root, "src/Top.vel".ToString()), TopText(leds)) &&
-        WriteText(Join(root, "test/TopTB.sv".ToString()), BenchText(leds)) &&
-        WriteText(Join(root, ".gitignore".ToString()), "build/\n".ToString());
+    let written = WriteText(Join(&root, PROJECT_FILE.ToString()), ProjectText(name, &board)) &&
+        WriteText(Join(&root, board.name + ".cst"), ConstraintsText(&board)) &&
+        WriteText(Join(&root, "src/Top.vel".ToString()), TopText(leds)) &&
+        WriteText(Join(&root, "test/TopTB.sv".ToString()), BenchText(leds)) &&
+        WriteText(Join(&root, ".gitignore".ToString()), "build/\n".ToString());
 
     if !written { return false; }
     WriteLine("veles: created " + name + " for " + board.name);

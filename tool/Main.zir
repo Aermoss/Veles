@@ -14,8 +14,16 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file", "tool/System.zir", "tool/Config.zir", "tool/Tools.zir", "tool/Project.zir",
-    "tool/Build.zir", "tool/Simulate.zir", "tool/New.zir" : *]
+use std::file::{FileExists, FolderExists, RemoveTree};
+use std::io::WriteLine;
+use std::proc::Command;
+use tool::Build::Build;
+use tool::New::NewProject;
+use tool::Project::{Failed, FindProject, PROJECT_FILE, Project};
+use tool::Serial::SerialTerminal;
+use tool::Simulate::{RunTests, Simulate};
+use tool::System::*;
+use tool::Tools::BoardNames;
 
 fn PrintUsage() {
     WriteLine("OVERVIEW: Veles project tool");
@@ -29,17 +37,32 @@ fn PrintUsage() {
     WriteLine("  upload [--flash | --images] [--backend gowin|open]");
     WriteLine("                                 Write the bitstream to the FPGA, or the bitstream and the [[flash]] files to");
     WriteLine("                                 the flash, or only the [[flash]] files, with Gowin's programmer or openFPGALoader");
+    WriteLine("  serial [--port COMx] [--baud N] [--mouse[=WxH]]");
+    WriteLine("                                 Open a terminal on the board's serial port; --mouse adds a window whose mouse");
+    WriteLine("                                 is sent as xterm reports to programs that ask for it ([board] screen, else 640x480)");
     WriteLine("  tools                          Show which tools were found");
     WriteLine("  clean                          Delete the build folder");
 }
 
-fn RunProgrammer(project: &Project, operation: &String, files: &String) -> bool {
-    let cable = if project.board.cable.Empty() { "1".ToString() } else { String(project.board.cable) };
-    let speed = if project.board.frequency.Empty() { String() } else { " --frequency " + project.board.frequency + "MHz" };
+fn RunProgrammer(project: &Project, operation: &String, files: &[&str]) -> bool {
+    let mut command = Command(&project.tools.programmer);
+    command.Argument("--device");
+    command.Argument(&project.board.part);
+    command.Argument("--cable-index");
+    command.Argument(if project.board.cable.Empty() { "1" } else { &project.board.cable });
+
+    if !project.board.frequency.Empty() {
+        command.Argument("--frequency");
+        command.Argument(project.board.frequency + "MHz");
+    }
+
+    command.Argument("--run");
+    command.Argument(operation);
+    for file in files { command.Argument(*file); }
     let encoding = Environment("PYTHONIOENCODING");
     SetEnvironment("PYTHONIOENCODING", "utf-8".ToString());
-    let code = Run(project.tools.programmer, "--device " + project.board.part + " --cable-index " + cable + speed + " --run " + operation + files, String());
-    SetEnvironment("PYTHONIOENCODING", encoding);
+    let code = Run(&command);
+    SetEnvironment("PYTHONIOENCODING", &encoding);
     code == 0
 }
 
@@ -51,35 +74,49 @@ fn UploadGowin(project: &Project, flash: bool, images: bool, bitstream: &String)
 
     if !images {
         WriteLine("veles: writing " + project.Relative(bitstream) + " to the " + (if flash { "flash" } else { "FPGA" }) + " with Gowin's programmer");
-        let operation = if flash { String(project.board.flash_operation) } else { "2".ToString() };
-        if !RunProgrammer(project, operation, " --fsFile " + Quote(Native(bitstream))) { return false; }
+        let operation = if flash { project.board.flash_operation.Copy() } else { "2".ToString() };
+        if !RunProgrammer(project, &operation, &["--fsFile", &Native(bitstream)]) { return false; }
         if !flash { return true; }
     }
 
     for image in project.images {
-        WriteLine("veles: writing " + project.Relative(image.file) + " to the flash at " + image.address + " with Gowin's programmer");
-        if !RunProgrammer(project, project.board.image_operation, " --mcuFile " + Quote(Native(image.file)) + " --spiaddr " + image.address) { return false; }
+        WriteLine("veles: writing " + project.Relative(&image.file) + " to the flash at " + image.address + " with Gowin's programmer");
+        if !RunProgrammer(project, &project.board.image_operation, &["--mcuFile", &Native(&image.file), "--spiaddr", &image.address]) { return false; }
     }
 
     true
 }
 
+fn RunLoader(project: &Project, file: &String, options: &[&str]) -> bool {
+    let mut command = Command(&project.tools.loader);
+    command.Argument("-b");
+    command.Argument(&project.board.loader);
+
+    if !project.board.frequency.Empty() {
+        command.Argument("--freq");
+        command.Argument(project.board.frequency + "M");
+    }
+
+    for option in options { command.Argument(*option); }
+    command.Argument(file);
+    Run(&command) == 0
+}
+
 fn UploadOpen(project: &Project, flash: bool, images: bool, bitstream: &String) -> bool {
     if project.tools.loader.Empty() { return Failed("cannot find openFPGALoader; install the OSS CAD Suite"); }
     if project.board.loader.Empty() { return Failed("the board has no openFPGALoader name; set 'loader' under [board]"); }
-    let options = "-b " + project.board.loader + (if project.board.frequency.Empty() { String() } else { " --freq " + project.board.frequency + "M" });
     project.tools.UseSuite(true);
     let mut written = true;
 
     if !images {
         WriteLine("veles: writing " + project.Relative(bitstream) + " to the " + (if flash { "flash" } else { "FPGA" }) + " with openFPGALoader");
-        written = Run(project.tools.loader, options + (if flash { " -f" } else { "" }) + " " + Quote(bitstream), String()) == 0;
+        written = if flash { RunLoader(project, bitstream, &["-f"]) } else { RunLoader(project, bitstream, &[]) };
     }
 
     if written && (flash || images) {
         for image in project.images {
-            WriteLine("veles: writing " + project.Relative(image.file) + " to the flash at " + image.address + " with openFPGALoader");
-            written = Run(project.tools.loader, options + " -f -o " + image.address + " " + Quote(image.file), String()) == 0;
+            WriteLine("veles: writing " + project.Relative(&image.file) + " to the flash at " + image.address + " with openFPGALoader");
+            written = RunLoader(project, &image.file, &["-f", "-o", &image.address]);
             if !written { break; }
         }
     }
@@ -89,35 +126,35 @@ fn UploadOpen(project: &Project, flash: bool, images: bool, bitstream: &String) 
 }
 
 fn Upload(project: &Project, flash: bool, images: bool, requested: &String) -> bool {
-    let backend = if !requested.Empty() { String(requested) } else if !project.backend.Empty() { String(project.backend) }
+    let backend = if !requested.Empty() { requested.Copy() } else if !project.backend.Empty() { project.backend.Copy() }
         else if !project.tools.programmer.Empty() { "gowin".ToString() } else { "open".ToString() };
 
-    if !(backend == "gowin") && !(backend == "open") {
+    if backend != "gowin" && backend != "open" {
         return Failed("unknown backend '" + backend + "'; use gowin or open");
     }
 
-    if images && project.images.Empty() { return Failed("there are no [[flash]] files in ".ToString() + PROJECT_FILE); }
+    if images && project.images.Empty() { return Failed("there are no [[flash]] files in " + PROJECT_FILE); }
 
     for image in project.images {
-        if (flash || images) && !FileExists(image.file) { return Failed("cannot find " + project.Relative(image.file)); }
+        if (flash || images) && !FileExists(&image.file) { return Failed("cannot find " + project.Relative(&image.file)); }
     }
 
     let bitstream = project.Bitstream();
-    if !images && !FileExists(bitstream) { return Failed("there is no bitstream; run 'veles build' first"); }
-    if backend == "gowin" { UploadGowin(project, flash, images, bitstream) } else { UploadOpen(project, flash, images, bitstream) }
+    if !images && !FileExists(&bitstream) { return Failed("there is no bitstream; run 'veles build' first"); }
+    if backend == "gowin" { UploadGowin(project, flash, images, &bitstream) } else { UploadOpen(project, flash, images, &bitstream) }
 }
 
 fn Status(success: bool) -> i32 {
     if success { 0 } else { 1 }
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() < 2 {
         PrintUsage();
         return 1;
     }
 
-    let command = args[1];
+    let command = args[1].Copy();
 
     if command == "help" || command == "--help" || command == "-h" {
         PrintUsage();
@@ -136,46 +173,89 @@ fn Main(args: &mut Vector<String>) -> i32 {
 
         while i < args.Length() {
             if args[i] == "--board" && i + 1 < args.Length() {
-                board = args[i + 1];
+                board = args[i + 1].Copy();
                 i += 1;
             } else if args[i].StartsWith('-') {
                 return Status(Failed("unknown option '" + args[i] + "'"));
             } else {
-                name = args[i];
+                name = args[i].Copy();
             }
 
             i += 1;
         }
 
-        return Status(NewProject(name, board));
+        return Status(NewProject(&name, &board));
     }
 
     let mut project = Project();
 
     if command == "tools" {
         let path = FindProject();
-        if path.Empty() { project.tools.Find(project.config); } else if !project.Load(path) { return 1; }
+        if path.Empty() { project.tools.Find(&project.config); } else if !project.Load(&path) { return 1; }
         project.tools.Show();
         return 0;
+    }
+
+    if command == "serial" {
+        let mut port = String();
+        let mut baud = String();
+        let mut mouse = false;
+        let mut size = String();
+        let mut i: usize = 2;
+
+        while i < args.Length() {
+            if args[i].StartsWith("--port=") { port = args[i].SubString(7); }
+            else if args[i] == "--port" && i + 1 < args.Length() { port = args[i + 1].Copy(); i += 1; }
+            else if args[i].StartsWith("--baud=") { baud = args[i].SubString(7); }
+            else if args[i] == "--baud" && i + 1 < args.Length() { baud = args[i + 1].Copy(); i += 1; }
+            else if args[i] == "--mouse" { mouse = true; }
+            else if args[i].StartsWith("--mouse=") { mouse = true; size = args[i].SubString(8); }
+            else { return Status(Failed("unknown option '" + args[i] + "'")); }
+
+            i += 1;
+        }
+
+        let path = FindProject();
+
+        if !path.Empty() {
+            if !project.Load(&path) { return 1; }
+            if port.Empty() { port = project.board.port.Copy(); }
+            if baud.Empty() { baud = project.board.baud.Copy(); }
+            if size.Empty() { size = project.board.screen.Copy(); }
+        }
+
+        if size.Empty() {
+            size = "640x480".ToString();
+        }
+
+        let parts = size.Split('x');
+        let width = if parts.Length() == 2 { parts[0].ToUnsignedInteger().UnwrapOr(0) } else { 0 };
+        let height = if parts.Length() == 2 { parts[1].ToUnsignedInteger().UnwrapOr(0) } else { 0 };
+
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Status(Failed("the mouse area '" + size + "' must look like 640x480"));
+        }
+
+        return Status(SerialTerminal(&port, &baud, mouse, width as i32, height as i32));
     }
 
     let path = FindProject();
 
     if path.Empty() {
-        return Status(Failed("cannot find ".ToString() + PROJECT_FILE + " here or in a parent folder; create a project with 'veles new <name>'"));
+        return Status(Failed("cannot find " + PROJECT_FILE + " here or in a parent folder; create a project with 'veles new <name>'"));
     }
 
-    if !project.Load(path) { return 1; }
+    if !project.Load(&path) { return 1; }
 
     if command == "build" {
         let mut backend = String();
 
         for i in 2..args.Length() {
             if args[i].StartsWith("--backend=") { backend = args[i].SubString(10); }
-            if args[i] == "--backend" && i + 1 < args.Length() { backend = args[i + 1]; }
+            if args[i] == "--backend" && i + 1 < args.Length() { backend = args[i + 1].Copy(); }
         }
 
-        return Status(Build(project, backend));
+        return Status(Build(&project, &backend));
     }
 
     if command == "check" {
@@ -186,10 +266,10 @@ fn Main(args: &mut Vector<String>) -> i32 {
         let mut names = Vector<String>();
 
         for i in 2..args.Length() {
-            names.PushBack(args[i]);
+            names.PushBack(args[i].Copy());
         }
 
-        return Status(RunTests(project, names));
+        return Status(RunTests(&project, &names));
     }
 
     if command == "simulate" {
@@ -197,10 +277,10 @@ fn Main(args: &mut Vector<String>) -> i32 {
         let mut open = true;
 
         for i in 2..args.Length() {
-            if args[i] == "--no-open" { open = false; } else { name = args[i]; }
+            if args[i] == "--no-open" { open = false; } else { name = args[i].Copy(); }
         }
 
-        return Status(Simulate(project, name, open));
+        return Status(Simulate(&project, &name, open));
     }
 
     if command == "upload" {
@@ -212,14 +292,14 @@ fn Main(args: &mut Vector<String>) -> i32 {
             if args[i] == "--flash" || args[i] == "-f" { flash = true; }
             if args[i] == "--images" { images = true; }
             if args[i].StartsWith("--backend=") { backend = args[i].SubString(10); }
-            if args[i] == "--backend" && i + 1 < args.Length() { backend = args[i + 1]; }
+            if args[i] == "--backend" && i + 1 < args.Length() { backend = args[i + 1].Copy(); }
         }
 
-        return Status(Upload(project, flash, images, backend));
+        return Status(Upload(&project, flash, images, &backend));
     }
 
     if command == "clean" {
-        return Status(RemoveTree(project.build) || Failed("cannot delete " + project.Relative(project.build)));
+        return Status(!FolderExists(&project.build) || RemoveTree(&project.build).IsOk() || Failed("cannot delete " + project.Relative(&project.build)));
     }
 
     Status(Failed("unknown command '" + command + "'; run 'veles help'"))
